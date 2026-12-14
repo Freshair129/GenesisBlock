@@ -16059,7 +16059,21 @@ impl Storage {
             .collect::<Result<Vec<_>>>()?;
 
         let mut source_events: HashMap<(String, String), Vec<SignedEvent>> = HashMap::new();
+        // Own pre-#239 raw-signed fold receipts: their source frame was dropped
+        // by that fold, so the receipt itself is the only signed record.
+        let mut legacy_receipts: HashMap<(String, String), SignedEvent> = HashMap::new();
         self.scan_journal(None, true, &mut |_, signed_event| {
+            if let Event::Transaction(transaction) = &signed_event.event {
+                if self.is_own_legacy_raw_fold_receipt(&signed_event) {
+                    legacy_receipts.insert(
+                        (
+                            transaction.transaction_id.clone(),
+                            transaction.payload_hash.clone(),
+                        ),
+                        signed_event.clone(),
+                    );
+                }
+            }
             let source = if let Some(proof) =
                 self.compacted_revision_checkpoint_source_proof(&signed_event)
             {
@@ -16121,12 +16135,24 @@ impl Storage {
                                     &candidate.event,
                                 )
                             })
-                        })
-                        .ok_or_else(|| {
-                            Error::from_reason(
-                                "COMPACTION_REVISION_CHECKPOINT_PROOF_MISSING: no signed source event binds the stored revision history",
-                            )
-                        })?;
+                        });
+                    let Some(proof) = proof else {
+                        // Carry an own legacy raw-signed receipt forward with its
+                        // original signature, but only if it still signs exactly
+                        // the stored revision history.
+                        let carried = legacy_receipts.get(&identity).map(|legacy| SignedEvent {
+                            event: event.clone(),
+                            signature: legacy.signature.clone(),
+                            signer_peer_id: legacy.signer_peer_id.clone(),
+                        });
+                        return carried
+                            .filter(|signed| self.is_own_legacy_raw_fold_receipt(signed))
+                            .ok_or_else(|| {
+                                Error::from_reason(
+                                    "COMPACTION_REVISION_CHECKPOINT_PROOF_MISSING: no signed source event binds the stored revision history",
+                                )
+                            });
+                    };
                     self.sign_compacted_revision_checkpoint(&event, proof)
                 } else {
                     Ok(self.sign_event(&event))
@@ -19764,6 +19790,25 @@ impl Storage {
         self.verify_raw_event_signature_with_canonical(se, None)
     }
 
+    /// Fold receipts written before compaction proofs were authenticated (#239)
+    /// carry a revision envelope, an empty body and a plain ed25519 signature
+    /// by the writing replica itself (`local_frame_seq` is outside the signed
+    /// bytes). Schema 6 rejects that shape on every ingress path, because a peer
+    /// could attach an arbitrary local frame to it. A journal this replica wrote
+    /// is not ingress: accept it only when the local key itself signed it. This
+    /// is never used for events received from peers.
+    fn is_own_legacy_raw_fold_receipt(&self, se: &SignedEvent) -> bool {
+        se.signer_peer_id == self.local_peer_id
+            && matches!(
+                &se.event,
+                Event::Transaction(transaction)
+                    if Self::is_revision_checkpoint(transaction)
+                        && transaction.record_revision_transaction.is_some()
+            )
+            && !is_compacted_signature(&se.signature)
+            && self.verify_raw_event_signature(se)
+    }
+
     fn verify_raw_event_signature_with_canonical(
         &self,
         se: &SignedEvent,
@@ -21671,6 +21716,7 @@ impl Storage {
             &signed_event_refs,
             &signed_event_refs,
             seed_from_live_state,
+            false,
         )
     }
 
@@ -21679,6 +21725,7 @@ impl Storage {
         signed_events: &[&SignedEvent],
         graph_auth_events: &[&SignedEvent],
         seed_from_live_state: bool,
+        local_journal: bool,
     ) -> Result<()> {
         let mut collection_definitions = self
             .collections
@@ -21702,10 +21749,12 @@ impl Storage {
         };
         let mut checked_row_sources = std::collections::HashSet::new();
         for signed_event in signed_events {
-            if !self.verify_event_signature_with_collection_definitions(
+            let signature_ok = self.verify_event_signature_with_collection_definitions(
                 signed_event,
                 Some(&collection_definitions),
-            ) {
+            ) || (local_journal
+                && self.is_own_legacy_raw_fold_receipt(signed_event));
+            if !signature_ok {
                 return Err(Error::from_reason(format!(
                     "SYNC_AUTH_REQUIRED: invalid signature or unauthorized event signer {}",
                     signed_event.signer_peer_id
@@ -31794,6 +31843,7 @@ impl Storage {
             &signed_events,
             &graph_auth_events,
             seed_from_live_state,
+            true,
         )
     }
 
@@ -35314,6 +35364,181 @@ mod compacted_row_revision_binding_tests {
             .unwrap();
         let seq = ack_rx.recv().unwrap().unwrap();
         storage.commit_sequence.fetch_max(seq, Ordering::SeqCst);
+    }
+
+    /// A fold receipt that a pre-#239 build signed with its own raw key
+    /// (revision envelope, empty body, `local_frame_seq` set).
+    fn legacy_raw_signed_receipt(signer: &Storage, source_event: Event) -> SignedEvent {
+        let Event::RelationalRows {
+            mutation_id,
+            payload_hash,
+            record_revision_transaction: Some(revisions),
+            ..
+        } = &source_event
+        else {
+            panic!("expected a revision-bearing relational source event");
+        };
+        signer.sign_event(&Event::Transaction(GenesisTransactionEvent {
+            transaction_id: format!("relational:{mutation_id}"),
+            origin_commit_seq: 1,
+            local_frame_seq: Some(1),
+            payload_hash: payload_hash.clone(),
+            relational: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            vectors: Vec::new(),
+            node_retractions: Vec::new(),
+            advances_txn_frontier: false,
+            record_revision_transaction: Some(revisions.clone()),
+        }))
+    }
+
+    fn legacy_receipt_source(schema: &RelationalSchemaPackage) -> Event {
+        let mutation = RelationalRowMutation {
+            table: "records".into(),
+            kind: RelationalMutationKind::Insert,
+            values: serde_json::json!({"id": "legacy-row", "title": "legacy"}),
+            key: None,
+        };
+        source_event(
+            "legacy-row-insert",
+            mutation.clone(),
+            row_revision(
+                schema,
+                &mutation,
+                &Uuid::new_v4().to_string(),
+                &Uuid::new_v4().to_string(),
+                None,
+                serde_json::json!({"id": "legacy-row", "title": "legacy"}),
+                Utc::now(),
+            ),
+        )
+    }
+
+    #[test]
+    fn local_journal_accepts_own_legacy_raw_signed_fold_receipt() {
+        let (_dir, storage) = open_storage();
+        let schema = schema();
+        storage.register_relational_schema(schema.clone()).unwrap();
+        // The old fold dropped the source frame; its rows were already applied
+        // to the projection, which is why the receipt carries only the envelope.
+        let source = legacy_receipt_source(&schema);
+        storage
+            .projection_apply_event(&source, 1, false, None)
+            .unwrap();
+        let receipt = legacy_raw_signed_receipt(&storage, source);
+        assert_eq!(receipt.signer_peer_id, storage.local_peer_id);
+        append_signed_event(&storage, receipt);
+        storage.preflight_backup_journal_authorization().unwrap();
+    }
+
+    #[test]
+    fn checkpoint_fold_carries_own_legacy_raw_signed_fold_receipt() {
+        let (dir, storage) = open_storage();
+        let schema = schema();
+        storage.register_relational_schema(schema.clone()).unwrap();
+        let source = legacy_receipt_source(&schema);
+        storage
+            .projection_apply_event(&source, 1, false, None)
+            .unwrap();
+        append_signed_event(&storage, legacy_raw_signed_receipt(&storage, source));
+        storage.save_state().unwrap();
+        // The folded journal must still authenticate and reopen.
+        storage.preflight_backup_journal_authorization().unwrap();
+        drop(storage);
+        let reopened = Storage::open(OpenOptions {
+            path: dir.path().to_string_lossy().into_owned(),
+            page_cache_mb: None,
+            read_only: None,
+            vector_dim: Some(2),
+            retention: None,
+        })
+        .unwrap();
+        reopened.save_state().unwrap();
+        reopened.preflight_backup_journal_authorization().unwrap();
+    }
+
+    /// A local receipt whose signature no longer covers the revisions it
+    /// carries (edited after signing) must stay rejected.
+    fn tampered_local_receipt(storage: &Storage, schema: &RelationalSchemaPackage) -> SignedEvent {
+        let signed = legacy_raw_signed_receipt(storage, legacy_receipt_source(schema));
+        // Same transaction id and payload hash, different stored revision.
+        let edited = legacy_raw_signed_receipt(storage, legacy_receipt_source(schema));
+        assert_ne!(
+            serde_json::to_value(&signed.event).unwrap(),
+            serde_json::to_value(&edited.event).unwrap()
+        );
+        SignedEvent {
+            event: edited.event,
+            signature: signed.signature,
+            signer_peer_id: signed.signer_peer_id,
+        }
+    }
+
+    #[test]
+    fn local_journal_rejects_legacy_receipt_edited_after_signing() {
+        let (_dir, storage) = open_storage();
+        let schema = schema();
+        storage.register_relational_schema(schema.clone()).unwrap();
+        let tampered = tampered_local_receipt(&storage, &schema);
+        assert_eq!(tampered.signer_peer_id, storage.local_peer_id);
+        append_signed_event(&storage, tampered);
+        let error = storage
+            .preflight_backup_journal_authorization()
+            .unwrap_err();
+        assert!(error.to_string().contains("SYNC_AUTH_REQUIRED"), "{error}");
+    }
+
+    #[test]
+    fn fold_rejects_legacy_receipt_that_does_not_sign_the_stored_revision() {
+        let (_dir, storage) = open_storage();
+        let schema = schema();
+        storage.register_relational_schema(schema.clone()).unwrap();
+        // The journal holds a genuine receipt over revision A; the projection
+        // stores revision B under the same transaction id and payload hash.
+        let signed_a = legacy_raw_signed_receipt(&storage, legacy_receipt_source(&schema));
+        let stored_b = legacy_receipt_source(&schema);
+        storage
+            .projection_apply_event(&stored_b, 1, false, None)
+            .unwrap();
+        append_signed_event(&storage, signed_a);
+        let error = storage.transaction_checkpoint_events().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("COMPACTION_REVISION_CHECKPOINT_PROOF_MISSING"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn legacy_raw_signed_fold_receipt_stays_rejected_from_peers_and_foreign_signers() {
+        let (_relay_dir, relay) = open_storage();
+        let (_dir, storage) = open_storage();
+        let schema = schema();
+        storage.register_relational_schema(schema.clone()).unwrap();
+        // Network ingress never takes the local-journal allowance, even for a
+        // receipt the local key signed.
+        let own = legacy_raw_signed_receipt(&storage, legacy_receipt_source(&schema));
+        let error = storage
+            .preflight_reconcile_authorization(std::slice::from_ref(&own))
+            .unwrap_err();
+        assert!(error.to_string().contains("SYNC_AUTH_REQUIRED"));
+        // A receipt signed by another peer stays rejected in the journal even
+        // when that peer is on the roster.
+        storage
+            .configure_peer_membership(
+                vec![authorized_peer(&relay, 31851, true)],
+                "127.0.0.1:31852",
+                false,
+            )
+            .unwrap();
+        let foreign = legacy_raw_signed_receipt(&relay, legacy_receipt_source(&schema));
+        append_signed_event(&storage, foreign);
+        let error = storage
+            .preflight_backup_journal_authorization()
+            .unwrap_err();
+        assert!(error.to_string().contains("BACKUP_AUTH_REQUIRED"));
     }
 
     #[test]
