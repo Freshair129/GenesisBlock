@@ -355,13 +355,11 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - host: windows-latest
             target: x86_64-pc-windows-msvc
-          # Was macos-13: found stuck queued (no runner ever assigned) for 9+
-          # hours on the v0.2.0 tag push while working on issue #125 — GitHub
-          # has been winding down macos-13 hosted-runner capacity. macos-14 is
-          # Apple Silicon but still cross-compiles x86_64-apple-darwin fine
-          # (same cross-compile approach the aarch64-apple-ios/-sim jobs
-          # already rely on in mobile-build.yml).
-          - host: macos-14
+          # Was macos-13, then macos-14: GitHub retired both hosted images
+          # (macos-14 now fails with "configuration 'macos-14-arm64-us-default'
+          # is not supported"). macos-15-intel builds x86_64-apple-darwin
+          # natively, as mcp-distribution.yml already does.
+          - host: macos-15-intel
             target: x86_64-apple-darwin
           - host: macos-latest
             target: aarch64-apple-darwin
