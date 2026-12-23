@@ -4747,11 +4747,14 @@ fn walk_frames(bytes: &[u8], start: usize, mut f: impl FnMut(u64, &[u8])) -> usi
 }
 
 /// Where the valid frames of a damaged active file end (spec 2, frame rules).
-/// A torn write leaves nothing valid behind it. A valid frame after the bad
-/// point means acknowledged data follows the damage, so that is an error.
+/// Only two tails may be truncated: zero fill, and an unfinished frame with
+/// nothing valid after it. Any other damage is an error.
 fn active_torn_offset(bytes: &[u8]) -> Result<usize> {
     let mut last = 0u64;
     let end = walk_frames(bytes, ACTIVE_HEADER_LEN, |seq, _| last = seq);
+    if end + FRAME_HEADER_LEN > bytes.len() || bytes[end..].iter().all(|b| *b == 0) {
+        return Ok(end);
+    }
     let header = |at: usize| {
         (
             u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize,
@@ -4764,14 +4767,16 @@ fn active_torn_offset(bytes: &[u8]) -> Result<usize> {
             .checked_add(len)
             .is_some_and(|frame_end| frame_end <= bytes.len())
     };
-    if end + FRAME_HEADER_LEN > bytes.len() {
-        return Ok(end);
-    }
     let (len, _, _) = header(end);
-    if len > MAX_JOURNAL_FRAME_PAYLOAD_BYTES && complete(end, len) {
-        return Err(Error::from_reason(
-            "JOURNAL_PREFLIGHT_FAILED: frame payload exceeds reader bound",
-        ));
+    if len > MAX_JOURNAL_FRAME_PAYLOAD_BYTES {
+        return Err(Error::from_reason(format!(
+            "JOURNAL_PREFLIGHT_FAILED: frame payload exceeds reader bound at offset {end}"
+        )));
+    }
+    if complete(end, len) {
+        return Err(Error::from_reason(format!(
+            "JOURNAL_PREFLIGHT_FAILED: corrupt journal frame at offset {end}"
+        )));
     }
     for at in end + 1..=bytes.len() - FRAME_HEADER_LEN {
         let (len, seq, crc) = header(at);

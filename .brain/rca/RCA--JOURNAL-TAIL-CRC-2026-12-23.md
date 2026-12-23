@@ -1,6 +1,6 @@
 # RCA: A damaged active-journal tail makes the database unopenable
 
-- **Status:** root cause confirmed; fix B **approved and implemented** on the v0.2.11 branch
+- **Status:** root cause confirmed; fix B was approved, then **narrowed** (see "Narrowed scope") and implemented on the v0.2.11 branch
 - **Date:** 2026-12-23
 - **Severity:** HIGH (durability and recovery path)
 - **Affected:** `v0.2.6` to `v0.2.10` contain commit `28b58cba`; reproduced on the v0.2.11 branch and, for the bad-CRC case, on `v0.2.10`
@@ -73,6 +73,15 @@ Under `full`: zero tail opens with all nodes; bad CRC in the last frame truncate
 
 No real power-loss test. Windows and macOS not tried. The length-field case was measured by file size only; which data a reopen can still rebuild from the snapshot was not checked.
 
+## Narrowed scope (owner decision)
+
+B as written contradicted three existing contract tests (`crash_simulation_tests`, `journal_recovery_p4_tests`), which require a complete corrupt tail frame and an oversized length to be rejected. They had not been checked before B was proposed. The implemented rule truncates only:
+
+- a tail that is all zero bytes, or
+- an unfinished frame (within the 64 MiB limit) with no valid frame after it.
+
+Every other damage is refused and the file is left unchanged. Still open: a last frame written to full length with wrong data needs manual recovery.
+
 ## Outcome (measured, Linux)
 
-`tests/journal_tail_tests.rs`: all six cases failed before the change and pass after it, including a fifth tail shape (an invalid header with a huge length), which was also refused before. Sealed segments are unchanged.
+`tests/journal_tail_tests.rs` covers the narrowed rule. The zero tail and the silent truncation after a damaged length failed before the change. The three contract tests are unchanged.

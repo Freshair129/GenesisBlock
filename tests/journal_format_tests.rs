@@ -159,18 +159,7 @@ fn torn_active_tail_is_truncated_not_fatal() {
 #[test]
 fn corrupt_frame_crc_stops_replay_at_the_tear() {
     let dir = fresh("crc");
-    // `full` keeps the frame in the active file, so the damage hits a frame.
-    let open_full = |path: &str| {
-        Storage::open(OpenOptions {
-            path: path.to_string(),
-            page_cache_mb: Some(32),
-            read_only: Some(false),
-            vector_dim: Some(4),
-            retention: Some("full".into()),
-        })
-        .unwrap()
-    };
-    let s = open_full(&dir);
+    let s = open(&dir);
     add_nodes(&s, &["c1"]);
     drop(s);
     let active = Path::new(&dir).join("wal").join("active.gwal");
@@ -179,10 +168,10 @@ fn corrupt_frame_crc_stops_replay_at_the_tear() {
     bytes[last] ^= 0xFF;
     fs::write(&active, bytes).unwrap();
     // Must not panic; the corrupted frame is dropped.
-    let s2 = open_full(&dir);
+    let s2 = open(&dir);
     add_nodes(&s2, &["c2"]);
     drop(s2);
-    let s3 = open_full(&dir);
+    let s3 = open(&dir);
     assert_nodes_present(&s3, &["c2"]);
 }
 

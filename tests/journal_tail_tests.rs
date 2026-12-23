@@ -97,22 +97,26 @@ fn zero_filled_tail_is_truncated_and_kept() {
 }
 
 #[test]
-fn bad_crc_in_the_last_frame_is_truncated_and_kept() {
+fn unfinished_last_frame_is_truncated_and_kept() {
+    let (dir, active, mut bytes) = database();
+    let end = bytes.len();
+    let mut torn = Vec::new();
+    torn.extend_from_slice(&400u32.to_le_bytes());
+    torn.extend_from_slice(&999u64.to_le_bytes());
+    torn.extend_from_slice(&[0xAB; 11]);
+    bytes.extend_from_slice(&torn);
+    fs::write(&active, &bytes).unwrap();
+    assert_truncated_and_usable(&dir, end, &torn);
+}
+
+#[test]
+fn bad_crc_in_the_last_frame_is_refused() {
     let (dir, active, mut bytes) = database();
     let last = *frame_offsets(&bytes).last().unwrap();
     let flip = bytes.len() - 2;
     bytes[flip] ^= 0xFF;
     fs::write(&active, &bytes).unwrap();
-    assert_truncated_and_usable(&dir, last, &bytes[last..]);
-}
-
-#[test]
-fn garbage_header_tail_is_truncated_and_kept() {
-    let (dir, active, mut bytes) = database();
-    let end = bytes.len();
-    bytes.extend_from_slice(&[0xFF; 32]);
-    fs::write(&active, &bytes).unwrap();
-    assert_truncated_and_usable(&dir, end, &[0xFF; 32]);
+    assert_refused_and_unchanged(&dir, &active, &bytes, last);
 }
 
 #[test]

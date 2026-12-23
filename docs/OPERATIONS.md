@@ -64,12 +64,14 @@ step is needed.
 After a crash or power loss the last write in `wal/active.gwal` can be
 incomplete.
 
-- **Nothing valid after the damage:** the engine copies the removed bytes to
-  `wal/active.gwal.torn-<offset>`, logs `JOURNAL_TAIL_TRUNCATED` and opens.
-  Check that your latest writes are present. Keep the copy until you have.
-- **A valid frame after the damage:** open fails with
-  `JOURNAL_PREFLIGHT_FAILED: corrupt journal frame at offset N` and nothing is
-  changed. Keep a copy of the directory and restore from a backup.
+- **Zero fill, or an unfinished last frame:** the engine copies the removed
+  bytes to `wal/active.gwal.torn-<offset>`, logs `JOURNAL_TAIL_TRUNCATED` and
+  opens. Check that your latest writes are present. Keep the copy until you
+  have.
+- **Any other damage** (a complete frame with a bad checksum, an impossible
+  length, or a valid frame after the damage): open fails with
+  `JOURNAL_PREFLIGHT_FAILED` naming the offset, and nothing is changed. Keep a
+  copy of the directory and restore from a backup.
 
 ## Backup
 

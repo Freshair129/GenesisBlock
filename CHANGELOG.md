@@ -23,8 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   64-bit desktop and server builds read existing segments up to 2 GiB.
 - A damaged tail of the active journal (for example zero bytes after a power
   loss) made the database unopenable, and a damaged length field could silently
-  discard later frames. A tail with nothing valid after it is now copied aside
-  and truncated; damage followed by a valid frame is refused.
+  discard later frames. A zero-filled tail or an unfinished last frame is now
+  copied aside and truncated; a damaged length with a valid frame after it is
+  refused. Other damaged frames are refused as before.
 - Some stored vectors could be unreachable by search (`hnsw_rs` 0.3.5).
 - Workaround for v0.2.10 until you upgrade: set `GENESIS_RETENTION=full` and
   keep each batch small (500 vectors of 1,536 dimensions or fewer).
