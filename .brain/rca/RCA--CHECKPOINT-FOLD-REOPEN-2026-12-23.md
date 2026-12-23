@@ -2,7 +2,7 @@
 
 ## Status / Date
 
-Three root causes confirmed, each by changing one variable / 2026-12-23. No fix is implemented or approved.
+Four root causes. Causes 1 to 3 were each confirmed by changing one variable. Cause 4 was found later the same day and is confirmed by reproduction and code reading / 2026-12-23. No fix is implemented.
 Line numbers are for `src/lib.rs` at `v0.2.10` unless stated.
 
 ## Summary
@@ -12,6 +12,8 @@ Line numbers are for `src/lib.rs` at `v0.2.10` unless stated.
 | 1. JSON float parsing is not exact | Checkpoint always fails once real-valued data is stored. Data is kept, but the journal grows without limit. | Not affected | **Affected** | **Affected** |
 | 2. Each folded event carries its whole source transaction | Checkpoint time and size explode with batch size | Not affected | **Affected** | **Affected** |
 | 3. The fold writes segments that the reader refuses | **The database cannot be opened** | **Affected** | **Affected** | **Affected**, through cause 2 |
+
+| 4. The writer does not check the 64 MiB frame limit | **An acknowledged batch is lost** | Same missing check, but frames are about 3 times smaller | **Affected** | **Affected** |
 
 **Fix order matters.** Cause 1 currently hides cause 3: a failed checkpoint publishes no segment. With only cause 1
 fixed, a store of 800 vectors (1,536 dimensions, single inserts) checkpointed successfully and then could not be opened.
@@ -103,14 +105,34 @@ node present. The files are intact, and "corrupt" is the wrong diagnosis.
 the 4,000-vector case from becoming unopenable, but such a store never folds. It does not check the size of the fold output,
 so cause 2 still breaks it.
 
+### 4. The writer does not check the frame limit
+
+`encode_frame` (4664) writes a payload of any size. `walk_frames` (4683) stops at a payload above 64 MiB. After an append,
+`journal_seal_active` (29522) seals an active file above 64 MiB. It copies only the frames that `walk_frames` accepts, then
+resets the file. The large frame is discarded after the caller received success. Before a seal, `journal_truncate_torn_active`
+(29352) would cut the same frame at open as a torn tail.
+
+One 1,536-dimension vector takes about 92 KB in v0.2.10, because the signed transaction holds the embedding three times. The
+limit is therefore reached at about 727 vectors, below `BULK_CHUNK` (1,024). `v0.2.9` takes about 31 KB.
+
+**Reproduced:** 1,024 vectors in one `bulk_add_nodes` call returned success. After reopen, `v0.2.9` had 1,024 nodes, `v0.2.10`
+had 0 and `main` had 0. With 720 vectors the frame stayed in the active file, and with 735 it was discarded.
+
+The lost data is not in the journal, so it cannot be recovered from the database.
+
 ## Why detection failed
+
+- No test writes one commit larger than 64 MiB, and none compares the writer limits with the reader limits.
 
 - Test embeddings use values such as `1.0`, `0.5` and `0.1`, which survive the round trip.
 - No test checkpoints a large batch twice and reopens it, and no test writes a base segment above 128 MiB.
 - #239 recorded proof overhead in its compaction benchmark, but not how that overhead grows with batch size.
 - The server logs a failed shutdown checkpoint and exits 0, and `Drop` discards the error.
 
-## Fix options (NOT approved)
+## Fix options
+
+The owner approved the direction of 1, 2, 3a and 3b on 2026-12-23. The detailed text is proposed in section 9 of the journal
+format spec and is not approved yet. Option 4 is new.
 
 | Cause | Option | Risk (R8) | Notes |
 |---|---|---|---|
@@ -119,8 +141,12 @@ so cause 2 still breaks it.
 | 3a | Check the size before publishing. If it is too large, keep the existing journal. | MEDIUM | Prevents new unopenable databases. A store above the limit stops folding. |
 | 3b | Let the reader open existing base segments above 128 MiB, up to a higher limit | MEDIUM | Recovers existing databases. Needs a memory limit decision. |
 | 3c | Split a large base into several segments | HIGH | Removes the size ceiling. Changes the journal format. |
+| 4 | Check the size before acknowledging. Bulk calls split, atomic calls return an error. | MEDIUM | No format change. |
 
 ## Workaround
+
+For cause 4, keep each batch small: 500 vectors or fewer at 1,536 dimensions. `full` retention does not prevent it. The nodes
+survive a completed checkpoint through the snapshot, but a crash before that loses them.
 
 Set `GENESIS_RETENTION=full` before loading data. On `v0.2.10`, 1,700 vectors with 1,536 dimensions then checkpointed twice and
 reopened. Full history is kept, so disk use grows. This does not repair a database that already fails to open.
@@ -136,6 +162,7 @@ Add the tests below with the fix. They are not added to `tests/` yet because the
 | `folded_journal_grows_linearly_with_batch_size` | Pass | Fail | Fail |
 | `bulk_600_nodes_checkpoint_twice_and_reopen` | Pass | Fail | Fail |
 | `database_reopens_after_checkpoint_of_more_than_128_mib` | Fail | Fail | Pass |
+| `acknowledged_bulk_write_above_frame_limit_survives_reopen` | Pass | Fail | Fail |
 
 ## Not verified
 
@@ -260,5 +287,19 @@ fn database_reopens_after_checkpoint_of_more_than_128_mib() {
     let _ = db.save_state();
     drop(db);
     assert_eq!(open(dir.path()).expect("reopen").nodes.len(), 400);
+}
+
+// Cause 4: one commit larger than the 64 MiB frame limit was acknowledged and
+// then discarded. It must be stored in full or refused.
+#[test]
+fn acknowledged_bulk_write_above_frame_limit_survives_reopen() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = open(dir.path()).unwrap();
+    let nodes = (0..40)
+        .map(|i| node(i, None, Some(json!({ "text": "x".repeat(1_000_000) }))))
+        .collect();
+    db.bulk_add_nodes(nodes).unwrap();
+    drop(db);
+    assert_eq!(open(dir.path()).expect("reopen").nodes.len(), 40);
 }
 ```
