@@ -4600,6 +4600,8 @@ const ACTIVE_SEAL_THRESHOLD: u64 = 64 * 1024 * 1024;
 /// change the v1 wire format; they prevent a malformed length or compressed
 /// body from being classified as a harmless tear or expanded without bound.
 const MAX_JOURNAL_FRAME_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+/// No sealed segment the writer publishes may exceed this (spec 9.2).
+const MAX_SEGMENT_WRITE_BODY_BYTES: usize = 128 * 1024 * 1024;
 const JOURNAL_FRAME_TOO_LARGE: &str = "JOURNAL_FRAME_TOO_LARGE";
 const MAX_JOURNAL_SEGMENT_BODY_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_JOURNAL_SEGMENT_FILE_BYTES: u64 =
@@ -29560,30 +29562,51 @@ impl Storage {
         if bytes.len() <= ACTIVE_HEADER_LEN || bytes[0..4] != ACTIVE_MAGIC {
             return true; // nothing to seal
         }
-        let mut min_seq = u64::MAX;
-        let mut max_seq = 0u64;
-        let mut count: u32 = 0;
-        let valid_end = walk_frames(&bytes, ACTIVE_HEADER_LEN, |seq, _| {
-            min_seq = min_seq.min(seq);
-            max_seq = max_seq.max(seq);
-            count += 1;
+        // Cut the frames into segments no larger than the writer limit.
+        let mut chunks: Vec<(std::ops::Range<usize>, u64, u64, u32)> = Vec::new();
+        let mut offset = ACTIVE_HEADER_LEN;
+        let valid_end = walk_frames(&bytes, ACTIVE_HEADER_LEN, |seq, payload| {
+            let end = offset + FRAME_HEADER_LEN + payload.len();
+            match chunks.last_mut() {
+                Some((range, _, max_seq, count))
+                    if end - range.start <= MAX_SEGMENT_WRITE_BODY_BYTES =>
+                {
+                    range.end = end;
+                    *max_seq = seq;
+                    *count += 1;
+                }
+                _ => chunks.push((offset..end, seq, seq, 1)),
+            }
+            offset = end;
         });
-        if count == 0 {
-            return true;
-        }
-        let seg_path = Self::journal_seg_dir(root).join(format!("J{min_seq:012}.gseg"));
-        if write_segment(
-            &seg_path,
-            SEG_KIND_HISTORY,
-            CODEC_LZ4,
-            min_seq,
-            max_seq,
-            count,
-            &bytes[ACTIVE_HEADER_LEN..valid_end],
-        )
-        .is_err()
-        {
+        // Resetting the active file would lose whatever was not copied.
+        if valid_end != bytes.len() {
+            println!(
+                "wal: seal refused — the active file has bytes that are not valid frames after offset {valid_end}."
+            );
             return false;
+        }
+        let mut written = Vec::with_capacity(chunks.len());
+        for (range, min_seq, max_seq, count) in chunks {
+            let seg_path = Self::journal_seg_dir(root).join(format!("J{min_seq:012}.gseg"));
+            if write_segment(
+                &seg_path,
+                SEG_KIND_HISTORY,
+                CODEC_LZ4,
+                min_seq,
+                max_seq,
+                count,
+                &bytes[range],
+            )
+            .is_err()
+            {
+                // A partial seal would duplicate frames still in the active file.
+                for path in written {
+                    let _ = fs::remove_file(path);
+                }
+                return false;
+            }
+            written.push(seg_path);
         }
         Self::journal_reset_active(writer, active, next_seq)
     }
@@ -29604,7 +29627,16 @@ impl Storage {
     ) -> bool {
         let _ = writer.flush();
         let _ = writer.get_mut().sync_all();
-        let mut body: Vec<u8> = Vec::with_capacity(payload_lines.len() + 4096);
+        let needed: usize = payload_lines
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| FRAME_HEADER_LEN + line.len())
+            .sum();
+        if needed > MAX_SEGMENT_WRITE_BODY_BYTES {
+            println!("JOURNAL_FOLD_SKIPPED: {needed} bytes exceeds {MAX_SEGMENT_WRITE_BODY_BYTES}");
+            return false;
+        }
+        let mut body: Vec<u8> = Vec::with_capacity(needed);
         let mut count: u32 = 0;
         for line in payload_lines.split(|b| *b == b'\n') {
             if line.is_empty() {
