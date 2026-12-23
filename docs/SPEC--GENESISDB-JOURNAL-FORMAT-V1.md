@@ -21,7 +21,7 @@ Frame (little-endian):
 ```
 
 - `commit_seq` lives in the frame header, **outside signed bytes** (ADR D2): peer frames keep original signatures; `tx_from` = this stamp, always.
-- CRC covers `commit_seq || payload` so a torn/bit-rotted tail is detected frame-precise; recovery truncates at the first bad frame of the **active** file (a bad frame inside a sealed segment is corruption → segment-level error, journal-only recovery falls back to the previous segment boundary + snapshot).
+- CRC covers `commit_seq || payload` so a torn/bit-rotted tail is detected frame-precise; recovery truncates the **active** file at the first bad frame only when no later valid frame exists; the removed bytes are first copied to `wal/active.gwal.torn-<offset>`; a bad frame followed by a valid frame is corruption, so open fails and the file is not modified (a bad frame inside a sealed segment is corruption → segment-level error, journal-only recovery falls back to the previous segment boundary + snapshot).
 - The WAL-writer thread stamps `commit_seq` from one monotonic counter and the `WalMsg::Append` ack changes `Sender<bool>` → `Sender<Result<u64>>` (the stamp), so `CommitResult` and the projection consume the local frame seq (ADR D2.4).
 
 ## 2. File formats

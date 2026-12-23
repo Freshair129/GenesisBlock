@@ -59,6 +59,18 @@ step is needed.
 - A batch that v0.2.10 acknowledged and then discarded is not in the database.
   Load it again.
 
+## Damaged journal tail
+
+After a crash or power loss the last write in `wal/active.gwal` can be
+incomplete.
+
+- **Nothing valid after the damage:** the engine copies the removed bytes to
+  `wal/active.gwal.torn-<offset>`, logs `JOURNAL_TAIL_TRUNCATED` and opens.
+  Check that your latest writes are present. Keep the copy until you have.
+- **A valid frame after the damage:** open fails with
+  `JOURNAL_PREFLIGHT_FAILED: corrupt journal frame at offset N` and nothing is
+  changed. Keep a copy of the directory and restore from a backup.
+
 ## Backup
 
 The database is durable via the WAL, but a consistent backup should capture a

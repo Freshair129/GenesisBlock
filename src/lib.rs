@@ -4746,6 +4746,92 @@ fn walk_frames(bytes: &[u8], start: usize, mut f: impl FnMut(u64, &[u8])) -> usi
     }
 }
 
+/// Where the valid frames of a damaged active file end (spec 2, frame rules).
+/// A torn write leaves nothing valid behind it. A valid frame after the bad
+/// point means acknowledged data follows the damage, so that is an error.
+fn active_torn_offset(bytes: &[u8]) -> Result<usize> {
+    let mut last = 0u64;
+    let end = walk_frames(bytes, ACTIVE_HEADER_LEN, |seq, _| last = seq);
+    let header = |at: usize| {
+        (
+            u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize,
+            u64::from_le_bytes(bytes[at + 4..at + 12].try_into().unwrap()),
+            u32::from_le_bytes(bytes[at + 12..at + 16].try_into().unwrap()),
+        )
+    };
+    let complete = |at: usize, len: usize| {
+        (at + FRAME_HEADER_LEN)
+            .checked_add(len)
+            .is_some_and(|frame_end| frame_end <= bytes.len())
+    };
+    if end + FRAME_HEADER_LEN > bytes.len() {
+        return Ok(end);
+    }
+    let (len, _, _) = header(end);
+    if len > MAX_JOURNAL_FRAME_PAYLOAD_BYTES && complete(end, len) {
+        return Err(Error::from_reason(
+            "JOURNAL_PREFLIGHT_FAILED: frame payload exceeds reader bound",
+        ));
+    }
+    for at in end + 1..=bytes.len() - FRAME_HEADER_LEN {
+        let (len, seq, crc) = header(at);
+        // The sequence test rejects almost every offset without hashing.
+        if seq <= last
+            || seq - last > u64::from(u32::MAX)
+            || len > MAX_JOURNAL_FRAME_PAYLOAD_BYTES
+            || !complete(at, len)
+        {
+            continue;
+        }
+        let payload = at + FRAME_HEADER_LEN;
+        if frame_crc(seq, &bytes[payload..payload + len]) == crc {
+            return Err(Error::from_reason(format!(
+                "JOURNAL_PREFLIGHT_FAILED: corrupt journal frame at offset {end}; \
+                 a valid frame follows at offset {at}"
+            )));
+        }
+    }
+    Ok(end)
+}
+
+/// Keep the bytes about to be truncated beside the active file. An earlier
+/// copy with other content is never overwritten.
+fn save_torn_tail(
+    active: &std::path::Path,
+    offset: usize,
+    tail: &[u8],
+) -> std::io::Result<PathBuf> {
+    let base = format!("{}.torn-{offset}", active.display());
+    for attempt in 0u32.. {
+        let path = PathBuf::from(match attempt {
+            0 => base.clone(),
+            n => format!("{base}.{n}"),
+        });
+        match FileOpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.write_all(tail)?;
+                file.sync_all()?;
+                // Windows has no directory fsync.
+                if let Some(Ok(dir)) = path.parent().map(File::open) {
+                    let _ = dir.sync_all();
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if fs::read(&path)? == tail {
+                    return Ok(path);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("u32 suffixes are not exhausted")
+}
+
 /// Sealed-segment identity read off the fixed-size header (no body decode).
 struct SegmentInfo {
     path: PathBuf,
@@ -9721,21 +9807,16 @@ impl Storage {
                 return Err(e);
             }
             if end != bytes.len() {
-                let incomplete = if bytes.len().saturating_sub(end) < FRAME_HEADER_LEN {
-                    true
+                if torn_tail {
+                    active_torn_offset(bytes)?;
+                } else if bytes.len() - end >= FRAME_HEADER_LEN
+                    && u32::from_le_bytes(bytes[end..end + 4].try_into().unwrap()) as u64
+                        > MAX_JOURNAL_FRAME_PAYLOAD_BYTES as u64
+                {
+                    return Err(Error::from_reason(
+                        "JOURNAL_PREFLIGHT_FAILED: frame payload exceeds reader bound",
+                    ));
                 } else {
-                    let declared_len =
-                        u32::from_le_bytes(bytes[end..end + 4].try_into().unwrap()) as u64;
-                    if declared_len > MAX_JOURNAL_FRAME_PAYLOAD_BYTES as u64 {
-                        return Err(Error::from_reason(
-                            "JOURNAL_PREFLIGHT_FAILED: frame payload exceeds reader bound",
-                        ));
-                    }
-                    end.checked_add(FRAME_HEADER_LEN)
-                        .and_then(|header_end| header_end.checked_add(declared_len as usize))
-                        .is_none_or(|frame_end| frame_end > bytes.len())
-                };
-                if !torn_tail || !incomplete {
                     return Err(Error::from_reason(
                         "JOURNAL_PREFLIGHT_FAILED: corrupt journal frame",
                     ));
@@ -14848,7 +14929,7 @@ impl Storage {
         // opens skip the truncation (no mutation) — replay stops at the tear
         // either way, since `walk_frames` refuses the first invalid frame.
         if !read_only {
-            Self::journal_truncate_torn_active(&log_path);
+            Self::journal_truncate_torn_active(&log_path)?;
             Self::journal_truncate_active_overlap(&root, &log_path);
         }
         let initial_next_seq = Self::journal_max_seq(&root, &log_path) + 1;
@@ -29426,22 +29507,35 @@ impl Storage {
 
     /// I9: truncate a torn active-file tail (crash mid-append) so the writer
     /// thread appends after the last VALID frame. A partial header truncates to
-    /// zero (the writer rewrites it).
-    fn journal_truncate_torn_active(active: &std::path::Path) {
+    /// zero (the writer rewrites it). The removed bytes are copied first; if
+    /// that fails the open fails and the file is left as it was.
+    fn journal_truncate_torn_active(active: &std::path::Path) -> Result<()> {
         let Ok(bytes) = fs::read(active) else {
-            return;
+            return Ok(());
         };
         let valid_end = if bytes.len() < ACTIVE_HEADER_LEN || bytes[0..4] != ACTIVE_MAGIC {
             0
         } else {
-            walk_frames(&bytes, ACTIVE_HEADER_LEN, |_, _| {})
+            active_torn_offset(&bytes)?
         };
-        if (valid_end as u64) < bytes.len() as u64 {
-            if let Ok(f) = FileOpenOptions::new().write(true).open(active) {
-                let _ = f.set_len(valid_end as u64);
-                let _ = f.sync_all();
-            }
+        if valid_end >= bytes.len() {
+            return Ok(());
         }
+        let failed =
+            |e: std::io::Error| Error::from_reason(format!("JOURNAL_TAIL_TRUNCATE_FAILED: {e}"));
+        let copy = save_torn_tail(active, valid_end, &bytes[valid_end..]).map_err(failed)?;
+        let file = FileOpenOptions::new()
+            .write(true)
+            .open(active)
+            .map_err(failed)?;
+        file.set_len(valid_end as u64).map_err(failed)?;
+        file.sync_all().map_err(failed)?;
+        println!(
+            "JOURNAL_TAIL_TRUNCATED: offset {valid_end}, {} bytes, copy at {}",
+            bytes.len() - valid_end,
+            copy.display()
+        );
+        Ok(())
     }
 
     /// A fold writes the sealed base before resetting the active file. If a
