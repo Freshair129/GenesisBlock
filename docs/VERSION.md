@@ -19,7 +19,7 @@ those as legacy labels superseded by this file.
 
 | Field | Value |
 |---|---|
-| **Engine crate** (`Cargo.toml`, all three `Cargo.lock` files, `package.json`, `package-lock.json`, `modules.json`) | `0.2.10` |
+| **Engine crate** (`Cargo.toml`, all three `Cargo.lock` files, `package.json`, `package-lock.json`, `modules.json`) | `0.2.11` |
 | **Product milestone** | **Mobile SDK** — Phase B (iOS/Android/React Native) shipped and published; on-device acceptance verified for iOS |
 | **Status** | Advanced prototype (durable, benchmarked, suite green) |
 | **Evidence baseline** | 2026-06-21 — audits P14–P30, `REPORT--2026-06-21-PERFORMANCE-AND-COMPETITIVE.md` |
@@ -61,7 +61,8 @@ and the clean public registry consumer passed in
 [run 36322437144](https://github.com/Freshair129/GenesisBlock/actions/runs/36322437144).
 **`0.2.10` (2026-10-17)** publishes the fail-closed API-key startup guard and
 security fixes merged in PR #240, with standalone server artifacts and the
-public GHCR image.
+public GHCR image. **`0.2.11` (not yet released)** fixes checkpoint data loss
+and reopen failures and makes `full` the default retention on schema 6.
 The crate version is kept in lock-step across
 `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json`, and `modules.json`
 by `scripts/version.mjs` (`npm run version:check` is a CI gate).

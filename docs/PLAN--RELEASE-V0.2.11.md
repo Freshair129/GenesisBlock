@@ -17,7 +17,7 @@ owner: "GenesisBlockDB Engineering"
 
 **Tech Stack:** Rust (`genesis-block-native`), NAPI-RS, GitHub Actions, npm, GHCR, Homebrew, Scoop.
 
-**Spec:** [`ADR--GENESISDB-RETIRE-KIMPACT`](adr/ADR--GENESISDB-RETIRE-KIMPACT.md) (release compatibility boundary), [`SPEC--GENESISDB-JOURNAL-FORMAT-V1`](SPEC--GENESISDB-JOURNAL-FORMAT-V1.md), [`VERSION`](VERSION.md), [issue #294](https://github.com/Freshair129/GenesisBlock/issues/294), [`RCA--CHECKPOINT-FOLD-REOPEN-2026-12-23`](../.brain/rca/RCA--CHECKPOINT-FOLD-REOPEN-2026-12-23.md).
+**Spec:** `ADR--GENESISDB-RETIRE-KIMPACT` (on `main`) (release compatibility boundary), [`SPEC--GENESISDB-JOURNAL-FORMAT-V1`](SPEC--GENESISDB-JOURNAL-FORMAT-V1.md), [`VERSION`](VERSION.md), [issue #294](https://github.com/Freshair129/GenesisBlock/issues/294), [`RCA--CHECKPOINT-FOLD-REOPEN-2026-12-23`](../.brain/rca/RCA--CHECKPOINT-FOLD-REOPEN-2026-12-23.md).
 
 **Risk (R8):** HIGH, because Task 4 changes journal checkpoint behaviour. **Complexity (R10):** C-3.
 

@@ -22,12 +22,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a segment above the reader limit. The writer now stays within 128 MiB, and
   64-bit desktop and server builds read existing segments up to 2 GiB.
 - Some stored vectors could be unreachable by search (`hnsw_rs` 0.3.5).
+- Workaround for v0.2.10 until you upgrade: set `GENESIS_RETENTION=full` and
+  keep each batch small (500 vectors of 1,536 dimensions or fewer).
 
 ### Changed
 
 - Schema 6 databases now default to the `full` retention profile. History is
   kept and the journal grows; set `GENESIS_RETENTION=frontier_only` to restore
   folding at every checkpoint.
+
+## [0.2.10] - 2026-10-17
 
 ### Security
 
