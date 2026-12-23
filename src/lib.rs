@@ -188,12 +188,13 @@ pub struct OpenOptions {
     pub read_only: Option<bool>,
     pub vector_dim: Option<u32>,
     /// WP-1.3 retention profile (ADR--GENESISDB-JOURNAL-HISTORY D3):
-    /// `"frontier_only"` (default — fold at every checkpoint, forfeits
-    /// tx-time history), `"full"` (never fold at checkpoints; history
-    /// accumulates as sealed segments), or `"budget:<bytes>"` (fold only when
+    /// `"full"` (never fold at checkpoints; history accumulates as sealed
+    /// segments), `"frontier_only"` (fold at every checkpoint, forfeits
+    /// tx-time history), or `"budget:<bytes>"` (fold only when
     /// sealed history exceeds the byte budget — retains up to that much
     /// tx-time history between folds). Unrecognized values fail `open`
-    /// loudly. `#[serde(default)]` keeps FFI/JNI wire compat.
+    /// loudly. Unset means `"full"` on schema 6 storage and `"frontier_only"`
+    /// on older storage. `#[serde(default)]` keeps FFI/JNI wire compat.
     #[serde(default)]
     pub retention: Option<String>,
 }
@@ -14724,7 +14725,6 @@ impl Storage {
         // so the writer thread can be spawned with the profile's derived
         // active-file seal threshold.
         let retention = RetentionProfile::parse(opts.retention.as_deref())?;
-        let seal_threshold = retention.seal_threshold();
 
         // --- Schema-version compatibility gate (forward-incompat protection) ---
         // A database written by a NEWER engine must not be silently misread.
@@ -14808,6 +14808,19 @@ impl Storage {
                 ));
             }
         };
+
+        // Spec 9.6 (D7): a schema 6 fold keeps every source transaction, so it
+        // saves no space. Keep history unless the caller chose a profile.
+        let unset = opts
+            .retention
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty());
+        let retention = if unset && storage_schema_version == SCHEMA_VERSION {
+            RetentionProfile::Full
+        } else {
+            retention
+        };
+        let seal_threshold = retention.seal_threshold();
 
         // WP-1.2 framed journal layout: wal/active.gwal + journal/*.gseg.
         let legacy_log_path = root.join("genesis-graph.wal");
