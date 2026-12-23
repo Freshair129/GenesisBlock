@@ -240,7 +240,7 @@ public-facing record.
 
 ## Proposed amendment: source records by reference (NOT IN FORCE)
 
-**Status:** Proposed 2026-12-23. The accepted decision above stays in force until
+**Status:** Proposed 2026-12-23 and deferred to v0.3.0 by D7. The accepted decision above stays in force until
 the owner approves this text. It applies only if part B of the
 [journal format amendment](../SPEC--GENESISDB-JOURNAL-FORMAT-V1.md#9-proposed-amendment-checkpoint-reliability-not-in-force)
 is implemented. **Risk (R8):** HIGH, security-sensitive.
@@ -311,7 +311,7 @@ sequenceDiagram
 | Raise the 1 MiB limit only | Rejected. Size still grows as N² and time as about N³. |
 | Drop the source and trust the relay signature | Rejected. A relay could then create `MASTER` state. |
 | Smaller batches | Rejected. The second checkpoint of 1,000 nodes in batches of 32 did not finish in 90 s. |
-| Do not fold by default, and defer this amendment | Recommended for v0.2.11. See section 9.6 of the journal format spec. |
+| Do not fold by default, and defer this amendment | Chosen for v0.2.11. See section 9.6 of the journal format spec. |
 
 ## Changelog
 

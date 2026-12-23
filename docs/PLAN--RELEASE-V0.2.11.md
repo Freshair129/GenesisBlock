@@ -2,7 +2,7 @@
 title: "Release Plan: GenesisBlockDB v0.2.11"
 doc_id: "PLAN--RELEASE-V0.2.11"
 status: draft
-version: "0.3.0"
+version: "0.4.0"
 updated: "2026-12-23"
 owner: "GenesisBlockDB Engineering"
 ---
@@ -21,11 +21,11 @@ owner: "GenesisBlockDB Engineering"
 
 **Risk (R8):** HIGH, because Task 4 changes journal checkpoint behaviour. **Complexity (R10):** C-3.
 
-**Status:** The owner approved D1 to D4 on 2026-12-23. Task 3 is complete. The owner also approved the direction of D5 (A + B + C + D) on 2026-12-23. The spec and ADR text is drafted and awaits approval, with two new decisions (D6 and D7). No engine code has changed.
+**Status:** The owner approved D1 to D4 on 2026-12-23. Task 3 is complete. The owner also approved the direction of D5 (A + B + C + D) on 2026-12-23. D6 and D7 are approved as well. The spec and ADR text for v0.2.11 awaits approval. No engine code has changed.
 
 ## Decisions for the owner
 
-D1 to D4 are approved as recommended. The direction of D5 is approved. D6 and D7 are open.
+D1 to D4 are approved as recommended. D5, D6 and D7 are approved in direction. Approval of the detailed text is Task 4, Step 1b.
 
 | # | Decision | Recommendation | Reason |
 |---|---|---|---|
@@ -33,7 +33,7 @@ D1 to D4 are approved as recommended. The direction of D5 is approved. D6 and D7
 | D2 | Ship the vector fix alone, or hold it for the checkpoint fix | Hold | v0.2.10 cannot checkpoint a store that holds real-valued embeddings. A v0.2.11 without that fix would move v0.2.9 users onto it. Task 3 corrected the original reason: v0.2.9 also has one of the three causes, the 128 MiB segment limit. |
 | D3 | Also backport #283 and #292 | No, defer to `v0.3.0` | Both conflict in `src/lib.rs` and are HIGH risk. Known limit: a journal folded before #239 can still fail to checkpoint on v0.2.11. |
 | D4 | Also backport #287 (row lookup join order) | No, unless a 0.2.x consumer needs it | It applies cleanly, but its wall-clock test failed on Windows CI on 2026-11-25 and 2026-12-16. |
-| D5 | Checkpoint fix design (Task 4) | A + B + C + D (direction approved) | See Task 4. A must not ship without C. D7 may change the release that contains B. |
+| D5 | Checkpoint fix design (Task 4) | A + B + C + D (direction approved) | See Task 4. A must not ship without C. D7 moves B to v0.3.0. |
 | D6 | Refuse or split commits above the 64 MiB frame limit (part F) | Yes, in v0.2.11 | v0.2.10 acknowledges such a batch and then loses it. Found while drafting the spec. |
 | D7 | Defer B to v0.3.0 and make `full` the default retention for schema 6 storage | Yes | New measurements show that a fold does not save space for graph data, even with B. See section 9.6 of the journal format spec. |
 
@@ -160,22 +160,22 @@ The limit is reached at about 727 such vectors in one batch. With `GENESIS_RETEN
 | E | Split a large base into several segments | The size ceiling itself | HIGH, format change |
 | F | Check the size of a commit before acknowledging it. Bulk calls split, atomic calls return an error. | Lost batches | MEDIUM |
 
-**Recommendation (changed):** A, C, D and F in v0.2.11 with `full` as the default retention, and B and E in v0.3.0. The owner approved A + B + C + D before the measurements in section 9.6 of the spec existed, so D7 asks again.
+**Decision (D5, D6 and D7):** A, C, D and F in v0.2.11 with `full` as the default retention for schema 6. B and E in v0.3.0.
 
 - **A needs C.** With A alone, a store of 800 vectors (1,536 dimensions) checkpointed and then could not be opened. Merge C first.
-- **If B ships, it prevents downgrade.** v0.2.10 could not open a database after v0.2.11 folds it. The release notes must say so.
+- **B prevents downgrade.** v0.2.10 could not open a database after a fold with B. The v0.3.0 release notes must say so.
 - **B still leaves a low ceiling.** A fold would hold about 700 vectors (1,536 dimensions) in 128 MiB. `v0.2.9` held about 4,300.
 - **Known limit until E:** a store above the limit keeps its full journal and does not fold. It stays correct but uses more disk.
-- **A, C and D alone are not enough.** One batch of 20 vectors (1,536 dimensions) still could not checkpoint with A applied. Either B or `full` as the default is also needed.
+- **A, C and D alone are not enough.** One batch of 20 vectors (1,536 dimensions) still could not checkpoint with A applied. `full` as the default avoids that fold. An explicit fold of such a batch still fails in v0.2.11.
 - **Rejected:** lowering `BULK_CHUNK` to 32. With 1,000 and 3,000 nodes, the second checkpoint did not finish in 90 s.
 
 - [x] **Step 1:** Propose the approved parts as updates to [`SPEC--GENESISDB-JOURNAL-FORMAT-V1`](SPEC--GENESISDB-JOURNAL-FORMAT-V1.md) section 9 and [`ADR--GENESISDB-PEER-MEMBERSHIP-AUTHORIZATION`](adr/ADR--GENESISDB-PEER-MEMBERSHIP-AUTHORIZATION.md).
-- [ ] **Step 1b: Stop for owner approval** of that text, D6 and D7. If D7 is approved, also propose the changes to `ADR--GENESISDB-JOURNAL-HISTORY` (D3) and the README before code.
+- [ ] **Step 1b: Stop for owner approval** of the v0.2.11 text: spec sections 9.1 to 9.4 and 9.6, and section 7 of [`ADR--GENESISDB-JOURNAL-HISTORY`](adr/ADR--GENESISDB-JOURNAL-HISTORY.md), which also lists the README and test changes.
 - [ ] **Step 2:** Add the RCA tests, plus one failing test for each of the first four Review Focus items.
-- [ ] **Step 3:** Implement in the order F, C, D, A, then the default retention change (or B if D7 is rejected), with one commit for each.
-- [ ] **Step 4:** Run `cargo test --locked --no-default-features --test checkpoint_batch_growth_tests`. Expected: all pass.
-- [ ] **Step 5:** Run `gossip_membership_security_tests`, `journal_format_tests` and `wal_compaction_tests`. Expected: all pass with no assertion changed.
-- [ ] **Step 6:** Compare bulk ingest, open and checkpoint time with `v0.2.9`, and record the results in the pull request.
+- [ ] **Step 3:** Implement in the order F, C, D, A, then the default retention change, with one commit for each. The retention commit includes the README and test changes listed in the ADR.
+- [ ] **Step 4:** Run `cargo test --locked --no-default-features --test checkpoint_batch_growth_tests`. Expected: all pass. `folded_journal_grows_linearly_with_batch_size` needs part B, so add it in v0.3.0.
+- [ ] **Step 5:** Run `gossip_membership_security_tests`, `journal_format_tests` and `wal_compaction_tests`. Expected: all pass with no assertion changed. Tests that expect a fold may set `frontier_only` explicitly.
+- [ ] **Step 6:** Compare bulk ingest, open and checkpoint time with `v0.2.9`, and record the results in the pull request. Also measure RAM and journal size after repeated replacement of the same embeddings, because `full` keeps old vectors.
 
 ### Task 5: Upgrade and recovery
 
@@ -193,7 +193,7 @@ The limit is reached at about 727 such vectors in one batch. With `GENESIS_RETEN
 - Modify: version files through the script, `docs/VERSION.md`, `CHANGELOG.md`
 
 - [ ] **Step 1:** Run `npm run version:set 0.2.11`, then update the engine row and history in `docs/VERSION.md`.
-- [ ] **Step 2:** In `CHANGELOG.md`, move the content already shipped in v0.2.10 from `[Unreleased]` to `[0.2.10] - 2026-10-17`. Add `[0.2.11]` with the three fixes, the affected version, and the workaround.
+- [ ] **Step 2:** In `CHANGELOG.md`, move the content already shipped in v0.2.10 from `[Unreleased]` to `[0.2.10] - 2026-10-17`. Add `[0.2.11]` with the three fixes, the new default retention, the affected version, and the workaround.
 - [ ] **Step 3:** Run `npm run version:check` and `npm run docs:validate`. Expected: both exit 0.
 
 ### Task 7: Gate, tag and publish (owner)
@@ -205,7 +205,7 @@ The limit is reached at about 727 such vectors in one batch. With `GENESIS_RETEN
 - [ ] **Step 5:** Update `Formula/` and `bucket/`, which still install v0.2.7, and run the `package-manager-consumer.yml` workflow.
 - [ ] **Step 6:** Owner decides whether to run `npm deprecate` on 0.2.10. Recommended, and it does not need to wait for v0.2.11, because 0.2.10 can lose acknowledged data.
 
-**Rollback:** move the npm `latest` tag and the GHCR `latest` tag back, and publish a corrected `0.2.12`. Do not reuse or move the `v0.2.11` tag. Rolling back to v0.2.10 restores the defects, and part B, if shipped, would prevent it from opening folded databases. v0.2.9 lacks the #239 and #240 security fixes and has the 128 MiB defect.
+**Rollback:** move the npm `latest` tag and the GHCR `latest` tag back, and publish a corrected `0.2.12`. Do not reuse or move the `v0.2.11` tag. Rolling back to v0.2.10 restores the defects. It can open the database if every segment is within 128 MiB. v0.2.9 lacks the #239 and #240 security fixes and has the 128 MiB defect.
 
 ### Task 8: Forward-port to `main`
 

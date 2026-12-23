@@ -151,7 +151,14 @@ Implementation revealed four places where draft-1 was over- or under-specified; 
 **Evidence:** [RCA--CHECKPOINT-FOLD-REOPEN-2026-12-23](../.brain/rca/RCA--CHECKPOINT-FOLD-REOPEN-2026-12-23.md).
 **Security rules:** [peer-membership authorization ADR](adr/ADR--GENESISDB-PEER-MEMBERSHIP-AUTHORIZATION.md), section "Proposed amendment".
 
-The owner approved the direction of parts A to D on 2026-12-23. Part F and the default in 9.6 are new and are not approved.
+The owner approved the direction of all parts, D6 and D7 on 2026-12-23:
+
+| Release | Parts |
+|---|---|
+| v0.2.11 | A (9.1), C (9.2), D (9.3), F (9.4), and `full` as the default profile (9.6) |
+| v0.3.0 | B (9.5), together with split base segments |
+
+Approval of the text for v0.2.11 is a separate step. The text for part B is a draft to review again before v0.3.0.
 
 [ASSUMPTIONS]
 
@@ -193,7 +200,7 @@ Two more rules prevent silent loss:
 
 2 GiB is the value that was tested. Two databases that could not be opened (140.6 and 150.6 MiB) opened with every node present.
 
-### 9.4 Refusing oversized commits (part F, new)
+### 9.4 Refusing oversized commits (part F)
 
 A frame payload may not exceed 64 MiB. Readers enforce this, but the writer does not. A larger commit is acknowledged, and the engine then discards it when it seals the active file.
 
@@ -202,7 +209,7 @@ A frame payload may not exceed 64 MiB. Readers enforce this, but the writer does
 - `execute_batch` and transactions are atomic, so they return the error.
 - At open, a complete frame whose length exceeds the limit is an error, not a torn tail. The engine must not truncate it.
 
-### 9.5 Source records and base format version 2 (part B)
+### 9.5 Source records and base format version 2 (part B, deferred to v0.3.0)
 
 Today every folded node, edge and vector carries a full copy of its source transaction. Version 2 stores each source once and refers to it by hash.
 
@@ -264,24 +271,29 @@ Part B removes the growth with batch size. It does not make a fold useful:
 - **A fold does not save space for graph data in schema 6.** It keeps every source transaction forever, and adds the current state. Even repeated updates to the same nodes grow.
 - **The fold limit is reached early.** At about 187 KB for each vector, 128 MiB holds about 700 vectors. `v0.2.9` held about 4,300. Above that, 9.2 skips every fold.
 
-**Alternative for v0.2.11:** use the `full` profile by default when storage is schema 6 and the caller sets no profile. A checkpoint then writes the snapshot and does not fold. Explicit `frontier_only`, `budget` and `compact()` keep their meaning.
+**Decision for v0.2.11 (D7):** use the `full` profile by default when storage is schema 6 and the caller sets no profile. A checkpoint then writes the snapshot and does not fold. Explicit `frontier_only`, `budget` and `compact()` keep their meaning.
 
-| | Parts A, C, D, F and default `full` (recommended) | Parts A, B, C, D and F |
+| | Parts A, C, D, F and default `full` (chosen) | Parts A, B, C, D and F |
 |---|---|---|
 | Default checkpoint with large batches | Works, because it does not fold | Works |
-| Explicit fold of a large batch | Refused or skipped, data kept | Works up to the segment limit |
+| Explicit fold of a large batch | Fails or is skipped, data kept | Works up to the segment limit |
 | Disk for 1,400 vectors | 75 MB sealed (measured) | The same, because the fold is skipped above about 700 vectors |
 | v0.2.10 can open the database afterwards | Yes, if segments are within 128 MiB | No |
 | New security-sensitive code | None | V3 envelopes, source table, sync conversion |
 | Behaviour change | History is kept by default. The README and the journal history ADR must change. | None |
 
-With the alternative, part B moves to v0.3.0 together with split base segments and a rule for dropping old sources.
+Part B moves to v0.3.0 together with split base segments and a rule for dropping old sources. The profile rule and its consequences are in section 7 of the [journal history ADR](adr/ADR--GENESISDB-JOURNAL-HISTORY.md).
+
+An explicit fold of a batch above the 1 MiB proof limit still fails in v0.2.11 with `COMPACTION_PROOF_TOO_LARGE`, and that checkpoint writes no snapshot. The journal stays complete.
 
 ### 9.7 Acceptance checks
 
+Checks for part B apply to v0.3.0.
+
 | Check | Part |
 |---|---|
-| The RCA regression tests pass | A, B, C, F |
+| The RCA regression tests pass with the default profile. `folded_journal_grows_linearly_with_batch_size` needs a fold, so it moves to v0.3.0. | A, C, F |
+| A database from v0.2.10 with a base segment opens without a profile: no new fold, same data after reopen | D7 |
 | 1,024 vectors of 1,536 dimensions in one `bulk_add_nodes` call: all present after reopen, with and without a checkpoint | F |
 | `execute_batch` above the frame limit: error, no node visible, next write succeeds | F |
 | Fold above the limit: old journal unchanged, snapshot written, reopen returns every node | C |
@@ -289,7 +301,7 @@ With the alternative, part B moves to v0.3.0 together with split base segments a
 | Databases that v0.2.9 and v0.2.10 left unopenable open, or fail with `JOURNAL_SEGMENT_TOO_LARGE` | D |
 | Official v0.2.10 rejects a version 2 base with the documented error | B |
 | Tampered, missing, duplicate and unreferenced source records are rejected | B |
-| `gossip_membership_security_tests`, `journal_format_tests` and `wal_compaction_tests` pass with no assertion changed | All |
+| `gossip_membership_security_tests`, `journal_format_tests` and `wal_compaction_tests` pass with no assertion changed. Tests that expect a fold may set `frontier_only` explicitly. | All |
 
 ## CHANGELOG
 
