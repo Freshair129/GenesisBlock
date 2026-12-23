@@ -4603,9 +4603,23 @@ const MAX_JOURNAL_FRAME_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
 /// No sealed segment the writer publishes may exceed this (spec 9.2).
 const MAX_SEGMENT_WRITE_BODY_BYTES: usize = 128 * 1024 * 1024;
 const JOURNAL_FRAME_TOO_LARGE: &str = "JOURNAL_FRAME_TOO_LARGE";
+/// Largest uncompressed segment body a reader loads (spec 9.3). The writer
+/// limit is `MAX_SEGMENT_WRITE_BODY_BYTES`; the reader accepts more because
+/// older engines published larger segments.
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+const MAX_JOURNAL_SEGMENT_BODY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+#[cfg(not(all(
+    target_pointer_width = "64",
+    not(any(target_os = "android", target_os = "ios"))
+)))]
 const MAX_JOURNAL_SEGMENT_BODY_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_JOURNAL_SEGMENT_FILE_BYTES: u64 =
-    MAX_JOURNAL_SEGMENT_BODY_BYTES + (SEG_HEADER_LEN + SEG_FOOTER_LEN) as u64;
+/// Incompressible data grows slightly under lz4, so allow for that on disk.
+const MAX_JOURNAL_SEGMENT_FILE_BYTES: u64 = MAX_JOURNAL_SEGMENT_BODY_BYTES
+    + MAX_JOURNAL_SEGMENT_BODY_BYTES / 128
+    + (SEG_HEADER_LEN + SEG_FOOTER_LEN) as u64;
 
 const SEG_KIND_HISTORY: u8 = 1;
 const SEG_KIND_BASE: u8 = 2;
@@ -4752,6 +4766,22 @@ fn read_segment_header(path: &std::path::Path) -> Option<SegmentInfo> {
         min_seq: u64::from_le_bytes(h[8..16].try_into().unwrap()),
         max_seq: u64::from_le_bytes(h[16..24].try_into().unwrap()),
     })
+}
+
+/// The size a segment declares, when it is above what this build reads.
+fn oversized_segment(path: &std::path::Path) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut footer = [0u8; SEG_FOOTER_LEN];
+    file.seek(std::io::SeekFrom::End(-(SEG_FOOTER_LEN as i64)))
+        .ok()?;
+    file.read_exact(&mut footer).ok()?;
+    let body_len = u64::from_le_bytes(footer[32..40].try_into().unwrap());
+    if body_len > MAX_JOURNAL_SEGMENT_BODY_BYTES {
+        Some(body_len)
+    } else {
+        (file_len > MAX_JOURNAL_SEGMENT_FILE_BYTES).then_some(file_len)
+    }
 }
 
 /// Read + verify a sealed segment; returns (kind, uncompressed body). `None`
@@ -9751,6 +9781,12 @@ impl Storage {
             .unwrap_or(0);
         segments.sort_by_key(|s| (s.kind != SEG_KIND_LEGACY_JSONL, s.min_seq));
         for segment in segments {
+            if let Some(declared) = oversized_segment(&segment.path) {
+                return Err(Error::from_reason(format!(
+                    "JOURNAL_SEGMENT_TOO_LARGE: {} declares {declared}; limit {MAX_JOURNAL_SEGMENT_BODY_BYTES}",
+                    segment.path.display()
+                )));
+            }
             let (kind, body) =
                 read_segment_body(&segment.path).ok_or_else(|| error("corrupt segment"))?;
             if kind == SEG_KIND_LEGACY_JSONL {

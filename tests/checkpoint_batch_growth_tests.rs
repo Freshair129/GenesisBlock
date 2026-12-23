@@ -287,3 +287,84 @@ fn real_valued_props_checkpoint_and_reopen() {
         .collect();
     assert_eq!(fold_twice_and_reopen(nodes), 64);
 }
+
+/// Rewrite the only segment so that it declares a body of `declared` bytes,
+/// keeping its header checksum valid.
+fn declare_body_len(segment: &Path, declared: u64) {
+    let mut bytes = std::fs::read(segment).unwrap();
+    let footer = bytes.len() - 44;
+    bytes[footer + 32..footer + 40].copy_from_slice(&declared.to_le_bytes());
+    let mut crc_input = bytes[..28].to_vec();
+    crc_input.extend_from_slice(&bytes[footer..footer + 40]);
+    let crc = crc32c::crc32c(&crc_input);
+    bytes[footer + 40..].copy_from_slice(&crc.to_le_bytes());
+    std::fs::write(segment, bytes).unwrap();
+}
+
+// Cause 3: an older engine published segments above its own reader limit.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn segment_above_128_mib_from_an_older_engine_still_opens() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = open_with(dir.path(), Some("frontier_only")).unwrap();
+    db.add_node(node(1, None, None)).unwrap();
+    db.save_state().unwrap();
+    drop(db);
+    // Grow the base past 128 MiB by padding its frames with JSON whitespace.
+    let base = segments(dir.path(), 'B').pop().unwrap();
+    let bytes = std::fs::read(&base).unwrap();
+    let footer = bytes.len() - 44;
+    let mut body = Vec::new();
+    std::io::Read::read_to_end(
+        &mut lz4_flex::frame::FrameDecoder::new(&bytes[28..footer]),
+        &mut body,
+    )
+    .unwrap();
+    let mut grown = Vec::new();
+    let mut offset = 0;
+    while offset < body.len() {
+        let len = u32::from_le_bytes(body[offset..offset + 4].try_into().unwrap()) as usize;
+        let seq = u64::from_le_bytes(body[offset + 4..offset + 12].try_into().unwrap());
+        let mut payload = body[offset + 16..offset + 16 + len].to_vec();
+        if offset == 0 {
+            payload.resize(50 * 1024 * 1024, b' ');
+        }
+        for _ in 0..if offset == 0 { 3 } else { 1 } {
+            let crc = crc32c::crc32c_append(crc32c::crc32c(&seq.to_le_bytes()), &payload);
+            grown.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            grown.extend_from_slice(&seq.to_le_bytes());
+            grown.extend_from_slice(&crc.to_le_bytes());
+            grown.extend_from_slice(&payload);
+        }
+        offset += 16 + len;
+    }
+    assert!(grown.len() as u64 > SEGMENT_LIMIT);
+    let mut encoder = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    encoder.write_all(&grown).unwrap();
+    let mut out = bytes[..28].to_vec();
+    out.extend_from_slice(&encoder.finish().unwrap());
+    let sha = <sha2::Sha256 as sha2::Digest>::digest(&grown);
+    out.extend_from_slice(&sha);
+    out.extend_from_slice(&[0; 12]);
+    std::fs::write(&base, out).unwrap();
+    declare_body_len(&base, grown.len() as u64);
+
+    let db = open(dir.path()).expect("open");
+    assert_eq!(db.nodes.len(), 1);
+}
+
+#[test]
+fn segment_above_the_reader_limit_is_reported_by_name_and_size() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = open_with(dir.path(), Some("frontier_only")).unwrap();
+    db.add_node(node(1, None, None)).unwrap();
+    db.save_state().unwrap();
+    drop(db);
+    let base = segments(dir.path(), 'B').pop().unwrap();
+    declare_body_len(&base, 3 * 1024 * 1024 * 1024);
+
+    let error = open(dir.path()).err().expect("open must refuse");
+    assert!(error.starts_with("JOURNAL_SEGMENT_TOO_LARGE"), "{error}");
+    assert!(error.contains("declares 3221225472"), "{error}");
+    assert!(base.exists());
+}
