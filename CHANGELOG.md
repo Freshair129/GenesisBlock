@@ -30,8 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workaround for v0.2.10 until you upgrade: set `GENESIS_RETENTION=full` and
   keep each batch small (500 vectors of 1,536 dimensions or fewer).
 
+### Security
+
+- Updated `rusqlite` to 0.41 (bundled SQLite 3.54, RUSTSEC-2026-0459),
+  `ed25519-dalek` to 3 (`curve25519-dalek` 5.1.0, RUSTSEC-2026-0620) and
+  `serde_json` to 1.0.157 (RUSTSEC-2026-0649, 0650, 0659).
+
 ### Changed
 
+- The minimum Rust version is now 1.89 (was 1.88).
 - Schema 6 databases now default to the `full` retention profile. History is
   kept and the journal grows; set `GENESIS_RETENTION=frontier_only` to restore
   folding at every checkpoint.

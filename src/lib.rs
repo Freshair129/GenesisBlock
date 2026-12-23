@@ -14102,8 +14102,9 @@ impl Storage {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         use rusqlite::limits::Limit;
 
-        let conn = Self::open_projection(&self.projection_path, true)?;
-        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
+        let mut conn = Self::open_projection(&self.projection_path, true)?;
+        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)
+            .map_err(|e| Error::from_reason(format!("SQL_SANDBOX_SETUP_FAILED: {e}")))?;
         conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
             AuthAction::Select
             | AuthAction::Read { .. }
@@ -14117,10 +14118,12 @@ impl Storage {
                 }
             }
             _ => Authorization::Deny,
-        }));
+        }))
+        .map_err(|e| Error::from_reason(format!("SQL_SANDBOX_SETUP_FAILED: {e}")))?;
 
         let deadline = Instant::now() + Duration::from_millis(SQL_QUERY_TIMEOUT_MS);
-        conn.progress_handler(1_000, Some(move || Instant::now() >= deadline));
+        conn.progress_handler(1_000, Some(move || Instant::now() >= deadline))
+            .map_err(|e| Error::from_reason(format!("SQL_SANDBOX_SETUP_FAILED: {e}")))?;
 
         // Reject before preparing, so a caller who passes two statements hears
         // about it rather than receiving the first one's rows as if that were
@@ -14150,7 +14153,6 @@ impl Storage {
             .map_err(|e| Error::from_reason(format!("SQL_REJECTED: {e}")))?;
         let names: Vec<String> = statement
             .column_names()
-            .into_iter()
             .map(|name| name.to_string())
             .collect();
         // A JSON object cannot hold the same key twice, so duplicate result
