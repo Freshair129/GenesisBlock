@@ -133,7 +133,7 @@ fn tx_as_of_drops_nodes_not_yet_committed() {
 #[test]
 fn tx_as_of_below_horizon_fails_beyond_horizon() {
     let path = fresh("wp22_horizon");
-    let s = open_with(&path, None); // frontier_only default
+    let s = open_with(&path, Some("frontier_only"));
     add_node(&s, "hub", 0, None);
     add_node(&s, "doc", 1, None);
     link(&s, "e1", "hub", "doc");

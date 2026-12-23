@@ -163,7 +163,7 @@ fn chain_rebuilds_from_journal() {
 #[test]
 fn beyond_horizon_fails_explicitly_after_fold() {
     let path = fresh("wp21_horizon");
-    let s = open_with(&path, None); // frontier_only default
+    let s = open_with(&path, Some("frontier_only"));
     add_node(&s, "doc", 1);
     s.supersede_node("doc".to_string(), Some(json!({ "v": 2 })), None)
         .unwrap();

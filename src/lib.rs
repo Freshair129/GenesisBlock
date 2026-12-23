@@ -33423,7 +33423,8 @@ mod compacted_row_revision_binding_tests {
             page_cache_mb: Some(16),
             read_only: Some(false),
             vector_dim: Some(2),
-            retention: retention.map(str::to_string),
+            // These tests were written against folding checkpoints.
+            retention: Some(retention.unwrap_or("frontier_only").to_string()),
         })
         .unwrap();
         (directory, storage)
