@@ -188,12 +188,13 @@ pub struct OpenOptions {
     pub read_only: Option<bool>,
     pub vector_dim: Option<u32>,
     /// WP-1.3 retention profile (ADR--GENESISDB-JOURNAL-HISTORY D3):
-    /// `"frontier_only"` (default — fold at every checkpoint, forfeits
-    /// tx-time history), `"full"` (never fold at checkpoints; history
-    /// accumulates as sealed segments), or `"budget:<bytes>"` (fold only when
+    /// `"full"` (never fold at checkpoints; history accumulates as sealed
+    /// segments), `"frontier_only"` (fold at every checkpoint, forfeits
+    /// tx-time history), or `"budget:<bytes>"` (fold only when
     /// sealed history exceeds the byte budget — retains up to that much
     /// tx-time history between folds). Unrecognized values fail `open`
-    /// loudly. `#[serde(default)]` keeps FFI/JNI wire compat.
+    /// loudly. Unset means `"full"` on schema 6 storage and `"frontier_only"`
+    /// on older storage. `#[serde(default)]` keeps FFI/JNI wire compat.
     #[serde(default)]
     pub retention: Option<String>,
 }
@@ -4600,9 +4601,26 @@ const ACTIVE_SEAL_THRESHOLD: u64 = 64 * 1024 * 1024;
 /// change the v1 wire format; they prevent a malformed length or compressed
 /// body from being classified as a harmless tear or expanded without bound.
 const MAX_JOURNAL_FRAME_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+/// No sealed segment the writer publishes may exceed this (spec 9.2).
+const MAX_SEGMENT_WRITE_BODY_BYTES: usize = 128 * 1024 * 1024;
+const JOURNAL_FRAME_TOO_LARGE: &str = "JOURNAL_FRAME_TOO_LARGE";
+/// Largest uncompressed segment body a reader loads (spec 9.3). The writer
+/// limit is `MAX_SEGMENT_WRITE_BODY_BYTES`; the reader accepts more because
+/// older engines published larger segments.
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(target_os = "android", target_os = "ios"))
+))]
+const MAX_JOURNAL_SEGMENT_BODY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+#[cfg(not(all(
+    target_pointer_width = "64",
+    not(any(target_os = "android", target_os = "ios"))
+)))]
 const MAX_JOURNAL_SEGMENT_BODY_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_JOURNAL_SEGMENT_FILE_BYTES: u64 =
-    MAX_JOURNAL_SEGMENT_BODY_BYTES + (SEG_HEADER_LEN + SEG_FOOTER_LEN) as u64;
+/// Incompressible data grows slightly under lz4, so allow for that on disk.
+const MAX_JOURNAL_SEGMENT_FILE_BYTES: u64 = MAX_JOURNAL_SEGMENT_BODY_BYTES
+    + MAX_JOURNAL_SEGMENT_BODY_BYTES / 128
+    + (SEG_HEADER_LEN + SEG_FOOTER_LEN) as u64;
 
 const SEG_KIND_HISTORY: u8 = 1;
 const SEG_KIND_BASE: u8 = 2;
@@ -4661,6 +4679,30 @@ fn frame_crc(seq: u64, payload: &[u8]) -> u32 {
     crc32c::crc32c_append(crc32c::crc32c(&seq.to_le_bytes()), payload)
 }
 
+/// Refuse an event whose frame no reader would accept (spec 9.4). Call it
+/// before the append and before any change to memory or the projection.
+fn ensure_frame_fits(event: &SignedEvent) -> Result<()> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Counter(0);
+    serde_json::to_writer(&mut size, event).map_err(|e| Error::from_reason(e.to_string()))?;
+    if size.0 > MAX_JOURNAL_FRAME_PAYLOAD_BYTES {
+        return Err(Error::from_reason(format!(
+            "{JOURNAL_FRAME_TOO_LARGE}: {}; limit {MAX_JOURNAL_FRAME_PAYLOAD_BYTES}",
+            size.0
+        )));
+    }
+    Ok(())
+}
+
 fn encode_frame(out: &mut Vec<u8>, seq: u64, payload: &[u8]) {
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&seq.to_le_bytes());
@@ -4704,6 +4746,97 @@ fn walk_frames(bytes: &[u8], start: usize, mut f: impl FnMut(u64, &[u8])) -> usi
     }
 }
 
+/// Where the valid frames of a damaged active file end (spec 2, frame rules).
+/// Only two tails may be truncated: zero fill, and an unfinished frame with
+/// nothing valid after it. Any other damage is an error.
+fn active_torn_offset(bytes: &[u8]) -> Result<usize> {
+    let mut last = 0u64;
+    let end = walk_frames(bytes, ACTIVE_HEADER_LEN, |seq, _| last = seq);
+    if end + FRAME_HEADER_LEN > bytes.len() || bytes[end..].iter().all(|b| *b == 0) {
+        return Ok(end);
+    }
+    let header = |at: usize| {
+        (
+            u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize,
+            u64::from_le_bytes(bytes[at + 4..at + 12].try_into().unwrap()),
+            u32::from_le_bytes(bytes[at + 12..at + 16].try_into().unwrap()),
+        )
+    };
+    let complete = |at: usize, len: usize| {
+        (at + FRAME_HEADER_LEN)
+            .checked_add(len)
+            .is_some_and(|frame_end| frame_end <= bytes.len())
+    };
+    let (len, _, _) = header(end);
+    if len > MAX_JOURNAL_FRAME_PAYLOAD_BYTES {
+        return Err(Error::from_reason(format!(
+            "JOURNAL_PREFLIGHT_FAILED: frame payload exceeds reader bound at offset {end}"
+        )));
+    }
+    if complete(end, len) {
+        return Err(Error::from_reason(format!(
+            "JOURNAL_PREFLIGHT_FAILED: corrupt journal frame at offset {end}"
+        )));
+    }
+    for at in end + 1..=bytes.len() - FRAME_HEADER_LEN {
+        let (len, seq, crc) = header(at);
+        // The sequence test rejects almost every offset without hashing.
+        if seq <= last
+            || seq - last > u64::from(u32::MAX)
+            || len > MAX_JOURNAL_FRAME_PAYLOAD_BYTES
+            || !complete(at, len)
+        {
+            continue;
+        }
+        let payload = at + FRAME_HEADER_LEN;
+        if frame_crc(seq, &bytes[payload..payload + len]) == crc {
+            return Err(Error::from_reason(format!(
+                "JOURNAL_PREFLIGHT_FAILED: corrupt journal frame at offset {end}; \
+                 a valid frame follows at offset {at}"
+            )));
+        }
+    }
+    Ok(end)
+}
+
+/// Keep the bytes about to be truncated beside the active file. An earlier
+/// copy with other content is never overwritten.
+fn save_torn_tail(
+    active: &std::path::Path,
+    offset: usize,
+    tail: &[u8],
+) -> std::io::Result<PathBuf> {
+    let base = format!("{}.torn-{offset}", active.display());
+    for attempt in 0u32.. {
+        let path = PathBuf::from(match attempt {
+            0 => base.clone(),
+            n => format!("{base}.{n}"),
+        });
+        match FileOpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                file.write_all(tail)?;
+                file.sync_all()?;
+                // Windows has no directory fsync.
+                if let Some(Ok(dir)) = path.parent().map(File::open) {
+                    let _ = dir.sync_all();
+                }
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if fs::read(&path)? == tail {
+                    return Ok(path);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("u32 suffixes are not exhausted")
+}
+
 /// Sealed-segment identity read off the fixed-size header (no body decode).
 struct SegmentInfo {
     path: PathBuf,
@@ -4725,6 +4858,22 @@ fn read_segment_header(path: &std::path::Path) -> Option<SegmentInfo> {
         min_seq: u64::from_le_bytes(h[8..16].try_into().unwrap()),
         max_seq: u64::from_le_bytes(h[16..24].try_into().unwrap()),
     })
+}
+
+/// The size a segment declares, when it is above what this build reads.
+fn oversized_segment(path: &std::path::Path) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let mut footer = [0u8; SEG_FOOTER_LEN];
+    file.seek(std::io::SeekFrom::End(-(SEG_FOOTER_LEN as i64)))
+        .ok()?;
+    file.read_exact(&mut footer).ok()?;
+    let body_len = u64::from_le_bytes(footer[32..40].try_into().unwrap());
+    if body_len > MAX_JOURNAL_SEGMENT_BODY_BYTES {
+        Some(body_len)
+    } else {
+        (file_len > MAX_JOURNAL_SEGMENT_FILE_BYTES).then_some(file_len)
+    }
 }
 
 /// Read + verify a sealed segment; returns (kind, uncompressed body). `None`
@@ -9663,21 +9812,16 @@ impl Storage {
                 return Err(e);
             }
             if end != bytes.len() {
-                let incomplete = if bytes.len().saturating_sub(end) < FRAME_HEADER_LEN {
-                    true
+                if torn_tail {
+                    active_torn_offset(bytes)?;
+                } else if bytes.len() - end >= FRAME_HEADER_LEN
+                    && u32::from_le_bytes(bytes[end..end + 4].try_into().unwrap()) as u64
+                        > MAX_JOURNAL_FRAME_PAYLOAD_BYTES as u64
+                {
+                    return Err(Error::from_reason(
+                        "JOURNAL_PREFLIGHT_FAILED: frame payload exceeds reader bound",
+                    ));
                 } else {
-                    let declared_len =
-                        u32::from_le_bytes(bytes[end..end + 4].try_into().unwrap()) as u64;
-                    if declared_len > MAX_JOURNAL_FRAME_PAYLOAD_BYTES as u64 {
-                        return Err(Error::from_reason(
-                            "JOURNAL_PREFLIGHT_FAILED: frame payload exceeds reader bound",
-                        ));
-                    }
-                    end.checked_add(FRAME_HEADER_LEN)
-                        .and_then(|header_end| header_end.checked_add(declared_len as usize))
-                        .is_none_or(|frame_end| frame_end > bytes.len())
-                };
-                if !torn_tail || !incomplete {
                     return Err(Error::from_reason(
                         "JOURNAL_PREFLIGHT_FAILED: corrupt journal frame",
                     ));
@@ -9724,6 +9868,12 @@ impl Storage {
             .unwrap_or(0);
         segments.sort_by_key(|s| (s.kind != SEG_KIND_LEGACY_JSONL, s.min_seq));
         for segment in segments {
+            if let Some(declared) = oversized_segment(&segment.path) {
+                return Err(Error::from_reason(format!(
+                    "JOURNAL_SEGMENT_TOO_LARGE: {} declares {declared}; limit {MAX_JOURNAL_SEGMENT_BODY_BYTES}",
+                    segment.path.display()
+                )));
+            }
             let (kind, body) =
                 read_segment_body(&segment.path).ok_or_else(|| error("corrupt segment"))?;
             if kind == SEG_KIND_LEGACY_JSONL {
@@ -13952,8 +14102,9 @@ impl Storage {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         use rusqlite::limits::Limit;
 
-        let conn = Self::open_projection(&self.projection_path, true)?;
-        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
+        let mut conn = Self::open_projection(&self.projection_path, true)?;
+        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)
+            .map_err(|e| Error::from_reason(format!("SQL_SANDBOX_SETUP_FAILED: {e}")))?;
         conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
             AuthAction::Select
             | AuthAction::Read { .. }
@@ -13967,10 +14118,12 @@ impl Storage {
                 }
             }
             _ => Authorization::Deny,
-        }));
+        }))
+        .map_err(|e| Error::from_reason(format!("SQL_SANDBOX_SETUP_FAILED: {e}")))?;
 
         let deadline = Instant::now() + Duration::from_millis(SQL_QUERY_TIMEOUT_MS);
-        conn.progress_handler(1_000, Some(move || Instant::now() >= deadline));
+        conn.progress_handler(1_000, Some(move || Instant::now() >= deadline))
+            .map_err(|e| Error::from_reason(format!("SQL_SANDBOX_SETUP_FAILED: {e}")))?;
 
         // Reject before preparing, so a caller who passes two statements hears
         // about it rather than receiving the first one's rows as if that were
@@ -14000,7 +14153,6 @@ impl Storage {
             .map_err(|e| Error::from_reason(format!("SQL_REJECTED: {e}")))?;
         let names: Vec<String> = statement
             .column_names()
-            .into_iter()
             .map(|name| name.to_string())
             .collect();
         // A JSON object cannot hold the same key twice, so duplicate result
@@ -14661,7 +14813,6 @@ impl Storage {
         // so the writer thread can be spawned with the profile's derived
         // active-file seal threshold.
         let retention = RetentionProfile::parse(opts.retention.as_deref())?;
-        let seal_threshold = retention.seal_threshold();
 
         // --- Schema-version compatibility gate (forward-incompat protection) ---
         // A database written by a NEWER engine must not be silently misread.
@@ -14746,6 +14897,19 @@ impl Storage {
             }
         };
 
+        // Spec 9.6 (D7): a schema 6 fold keeps every source transaction, so it
+        // saves no space. Keep history unless the caller chose a profile.
+        let unset = opts
+            .retention
+            .as_deref()
+            .is_none_or(|v| v.trim().is_empty());
+        let retention = if unset && storage_schema_version == SCHEMA_VERSION {
+            RetentionProfile::Full
+        } else {
+            retention
+        };
+        let seal_threshold = retention.seal_threshold();
+
         // WP-1.2 framed journal layout: wal/active.gwal + journal/*.gseg.
         let legacy_log_path = root.join("genesis-graph.wal");
         let log_path = root.join("wal").join("active.gwal");
@@ -14772,7 +14936,7 @@ impl Storage {
         // opens skip the truncation (no mutation) — replay stops at the tear
         // either way, since `walk_frames` refuses the first invalid frame.
         if !read_only {
-            Self::journal_truncate_torn_active(&log_path);
+            Self::journal_truncate_torn_active(&log_path)?;
             Self::journal_truncate_active_overlap(&root, &log_path);
         }
         let initial_next_seq = Self::journal_max_seq(&root, &log_path) + 1;
@@ -16086,6 +16250,7 @@ impl Storage {
     fn append_wal_event(&self, event: &Event) -> Result<u64> {
         let (ack_tx, ack_rx) = unbounded();
         let signed_event = self.sign_event(event);
+        ensure_frame_fits(&signed_event)?;
         self.wal_sender
             .send(WalMsg::Append(Box::new(signed_event), ack_tx))
             .map_err(|_| Error::from_reason("wal disconnected"))?;
@@ -24328,6 +24493,7 @@ impl Storage {
         }
         self.preflight_collection_event(&signed_event.event)?;
         self.preflight_signed_relational_event(&signed_event)?;
+        ensure_frame_fits(&signed_event)?;
         let (ack_tx, ack_rx) = unbounded();
         let event = signed_event.event.clone();
         let revision_checkpoint = match &signed_event.event {
@@ -29348,22 +29514,35 @@ impl Storage {
 
     /// I9: truncate a torn active-file tail (crash mid-append) so the writer
     /// thread appends after the last VALID frame. A partial header truncates to
-    /// zero (the writer rewrites it).
-    fn journal_truncate_torn_active(active: &std::path::Path) {
+    /// zero (the writer rewrites it). The removed bytes are copied first; if
+    /// that fails the open fails and the file is left as it was.
+    fn journal_truncate_torn_active(active: &std::path::Path) -> Result<()> {
         let Ok(bytes) = fs::read(active) else {
-            return;
+            return Ok(());
         };
         let valid_end = if bytes.len() < ACTIVE_HEADER_LEN || bytes[0..4] != ACTIVE_MAGIC {
             0
         } else {
-            walk_frames(&bytes, ACTIVE_HEADER_LEN, |_, _| {})
+            active_torn_offset(&bytes)?
         };
-        if (valid_end as u64) < bytes.len() as u64 {
-            if let Ok(f) = FileOpenOptions::new().write(true).open(active) {
-                let _ = f.set_len(valid_end as u64);
-                let _ = f.sync_all();
-            }
+        if valid_end >= bytes.len() {
+            return Ok(());
         }
+        let failed =
+            |e: std::io::Error| Error::from_reason(format!("JOURNAL_TAIL_TRUNCATE_FAILED: {e}"));
+        let copy = save_torn_tail(active, valid_end, &bytes[valid_end..]).map_err(failed)?;
+        let file = FileOpenOptions::new()
+            .write(true)
+            .open(active)
+            .map_err(failed)?;
+        file.set_len(valid_end as u64).map_err(failed)?;
+        file.sync_all().map_err(failed)?;
+        println!(
+            "JOURNAL_TAIL_TRUNCATED: offset {valid_end}, {} bytes, copy at {}",
+            bytes.len() - valid_end,
+            copy.display()
+        );
+        Ok(())
     }
 
     /// A fold writes the sealed base before resetting the active file. If a
@@ -29533,30 +29712,51 @@ impl Storage {
         if bytes.len() <= ACTIVE_HEADER_LEN || bytes[0..4] != ACTIVE_MAGIC {
             return true; // nothing to seal
         }
-        let mut min_seq = u64::MAX;
-        let mut max_seq = 0u64;
-        let mut count: u32 = 0;
-        let valid_end = walk_frames(&bytes, ACTIVE_HEADER_LEN, |seq, _| {
-            min_seq = min_seq.min(seq);
-            max_seq = max_seq.max(seq);
-            count += 1;
+        // Cut the frames into segments no larger than the writer limit.
+        let mut chunks: Vec<(std::ops::Range<usize>, u64, u64, u32)> = Vec::new();
+        let mut offset = ACTIVE_HEADER_LEN;
+        let valid_end = walk_frames(&bytes, ACTIVE_HEADER_LEN, |seq, payload| {
+            let end = offset + FRAME_HEADER_LEN + payload.len();
+            match chunks.last_mut() {
+                Some((range, _, max_seq, count))
+                    if end - range.start <= MAX_SEGMENT_WRITE_BODY_BYTES =>
+                {
+                    range.end = end;
+                    *max_seq = seq;
+                    *count += 1;
+                }
+                _ => chunks.push((offset..end, seq, seq, 1)),
+            }
+            offset = end;
         });
-        if count == 0 {
-            return true;
-        }
-        let seg_path = Self::journal_seg_dir(root).join(format!("J{min_seq:012}.gseg"));
-        if write_segment(
-            &seg_path,
-            SEG_KIND_HISTORY,
-            CODEC_LZ4,
-            min_seq,
-            max_seq,
-            count,
-            &bytes[ACTIVE_HEADER_LEN..valid_end],
-        )
-        .is_err()
-        {
+        // Resetting the active file would lose whatever was not copied.
+        if valid_end != bytes.len() {
+            println!(
+                "wal: seal refused — the active file has bytes that are not valid frames after offset {valid_end}."
+            );
             return false;
+        }
+        let mut written = Vec::with_capacity(chunks.len());
+        for (range, min_seq, max_seq, count) in chunks {
+            let seg_path = Self::journal_seg_dir(root).join(format!("J{min_seq:012}.gseg"));
+            if write_segment(
+                &seg_path,
+                SEG_KIND_HISTORY,
+                CODEC_LZ4,
+                min_seq,
+                max_seq,
+                count,
+                &bytes[range],
+            )
+            .is_err()
+            {
+                // A partial seal would duplicate frames still in the active file.
+                for path in written {
+                    let _ = fs::remove_file(path);
+                }
+                return false;
+            }
+            written.push(seg_path);
         }
         Self::journal_reset_active(writer, active, next_seq)
     }
@@ -29577,7 +29777,16 @@ impl Storage {
     ) -> bool {
         let _ = writer.flush();
         let _ = writer.get_mut().sync_all();
-        let mut body: Vec<u8> = Vec::with_capacity(payload_lines.len() + 4096);
+        let needed: usize = payload_lines
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| FRAME_HEADER_LEN + line.len())
+            .sum();
+        if needed > MAX_SEGMENT_WRITE_BODY_BYTES {
+            println!("JOURNAL_FOLD_SKIPPED: {needed} bytes exceeds {MAX_SEGMENT_WRITE_BODY_BYTES}");
+            return false;
+        }
+        let mut body: Vec<u8> = Vec::with_capacity(needed);
         let mut count: u32 = 0;
         for line in payload_lines.split(|b| *b == b'\n') {
             if line.is_empty() {
@@ -30057,6 +30266,26 @@ impl Storage {
     // ONE WAL fsync (vs one fsync per item). Chunked to bound the size of a
     // single serialized batch / fsync.
     const BULK_CHUNK: usize = 1024;
+    /// Commit one bulk chunk, halving it while its frame would be too large.
+    fn commit_bulk_chunk<T: Clone>(
+        &self,
+        mut chunk: Vec<T>,
+        batch: &dyn Fn(Vec<T>) -> BatchInput,
+    ) -> Result<()> {
+        if chunk.len() < 2 {
+            return self.execute_batch(batch(chunk)).map(drop);
+        }
+        match self.execute_batch(batch(chunk.clone())) {
+            Ok(_) => Ok(()),
+            Err(error) if error.to_string().contains(JOURNAL_FRAME_TOO_LARGE) => {
+                let rest = chunk.split_off(chunk.len() / 2);
+                self.commit_bulk_chunk(chunk, batch)?;
+                self.commit_bulk_chunk(rest, batch)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn bulk_add_nodes(&self, inputs: Vec<NodeInput>) -> Result<()> {
         let mut it = inputs.into_iter();
         loop {
@@ -30064,8 +30293,8 @@ impl Storage {
             if chunk.is_empty() {
                 break;
             }
-            self.execute_batch(BatchInput {
-                nodes: chunk,
+            self.commit_bulk_chunk(chunk, &|nodes| BatchInput {
+                nodes,
                 edges: Vec::new(),
             })?;
         }
@@ -30078,9 +30307,9 @@ impl Storage {
             if chunk.is_empty() {
                 break;
             }
-            self.execute_batch(BatchInput {
+            self.commit_bulk_chunk(chunk, &|edges| BatchInput {
                 nodes: Vec::new(),
-                edges: chunk,
+                edges,
             })?;
         }
         Ok(())
@@ -33295,7 +33524,8 @@ mod compacted_row_revision_binding_tests {
             page_cache_mb: Some(16),
             read_only: Some(false),
             vector_dim: Some(2),
-            retention: retention.map(str::to_string),
+            // These tests were written against folding checkpoints.
+            retention: Some(retention.unwrap_or("frontier_only").to_string()),
         })
         .unwrap();
         (directory, storage)

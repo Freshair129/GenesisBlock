@@ -128,15 +128,66 @@ fn unknown_retention_profile_fails_open_loudly() {
     assert!(format!("{err2}").contains("budget"));
 }
 
+// Spec 9.6 (D7): schema 6 storage keeps history unless the caller says otherwise.
 #[test]
-fn frontier_only_default_folds_every_checkpoint() {
-    let path = fresh("wp13_default");
+fn default_profile_of_schema6_storage_is_full() {
+    let path = fresh("wp13_default_full");
     let s = open_with(&path, None);
     add_node(&s, "n1");
     s.save_state().unwrap();
+    assert_eq!(seg_counts(&path).0, 0, "the default must not fold");
+    assert_eq!(s.history_horizon(), 0);
+    let caps = s.query_ir_capabilities();
+    assert_eq!(caps["temporal"]["retention_profile"], "full");
+}
+
+#[test]
+fn default_open_of_a_folded_database_folds_no_further() {
+    let path = fresh("wp13_default_after_fold");
+    let s = open_with(&path, Some("frontier_only"));
+    add_node(&s, "n1");
+    s.save_state().unwrap();
+    let horizon = s.history_horizon();
+    drop(s);
+
+    let s = open_with(&path, None);
+    add_node(&s, "n2");
+    s.save_state().unwrap();
+    assert_eq!(seg_counts(&path).0, 1, "the earlier base segment stays");
+    assert_eq!(s.history_horizon(), horizon);
+    drop(s);
+    assert_eq!(open_with(&path, None).nodes.len(), 2);
+}
+
+#[test]
+fn default_profile_of_older_storage_stays_frontier_only() {
+    let path = fresh("wp13_default_legacy");
+    let s = open_with(&path, None);
+    add_node(&s, "n1");
+    s.save_state().unwrap();
+    drop(s);
+    // A snapshot from before schema 6 (see schema_version_tests).
+    let state = Path::new(&path).join("state.json");
+    let mut value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+    value["schema_version"] = serde_json::json!(0);
+    value.as_object_mut().unwrap().remove("upgrade_state");
+    fs::write(&state, value.to_string()).unwrap();
+
+    let s = open_with(&path, None);
+    let caps = s.query_ir_capabilities();
+    assert_eq!(caps["temporal"]["retention_profile"], "frontier_only");
+}
+
+#[test]
+fn frontier_only_folds_every_checkpoint() {
+    let path = fresh("wp13_frontier");
+    let s = open_with(&path, Some("frontier_only"));
+    add_node(&s, "n1");
+    s.save_state().unwrap();
     let (base, history) = seg_counts(&path);
-    assert!(base >= 1, "default profile must fold at the checkpoint");
-    assert_eq!(history, 0, "default profile retains no history segments");
+    assert!(base >= 1, "frontier_only must fold at the checkpoint");
+    assert_eq!(history, 0, "frontier_only retains no history segments");
     // Horizon honesty: after a fold the horizon is the fold frontier (> 0)
     // and capabilities discloses the forfeit.
     assert!(s.history_horizon() > 0);

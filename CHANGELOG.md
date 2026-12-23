@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.11] - unreleased
+
+### Fixed
+
+- **Acknowledged data could be lost.** In v0.2.10 one commit larger than 64 MiB
+  (for example about 730 vectors of 1,536 dimensions in one `bulk_add_nodes`
+  call) returned success and was later discarded. Bulk calls now split, and
+  atomic calls return `JOURNAL_FRAME_TOO_LARGE`. A batch that was already lost
+  cannot be recovered from the database and must be loaded again.
+- Checkpoints of real-valued data failed with `SYNC_AUTH_REQUIRED` because JSON
+  floats were not parsed exactly.
+- Databases could become unopenable (`corrupt segment`) after a checkpoint wrote
+  a segment above the reader limit. The writer now stays within 128 MiB, and
+  64-bit desktop and server builds read existing segments up to 2 GiB.
+- A damaged tail of the active journal (for example zero bytes after a power
+  loss) made the database unopenable, and a damaged length field could silently
+  discard later frames. A zero-filled tail or an unfinished last frame is now
+  copied aside and truncated; a damaged length with a valid frame after it is
+  refused. Other damaged frames are refused as before.
+- Some stored vectors could be unreachable by search (`hnsw_rs` 0.3.5).
+- Workaround for v0.2.10 until you upgrade: set `GENESIS_RETENTION=full` and
+  keep each batch small (500 vectors of 1,536 dimensions or fewer).
+
+### Security
+
+- Updated `rusqlite` to 0.41 (bundled SQLite 3.54, RUSTSEC-2026-0459),
+  `ed25519-dalek` to 3 (`curve25519-dalek` 5.1.0, RUSTSEC-2026-0620) and
+  `serde_json` to 1.0.157 (RUSTSEC-2026-0649, 0650, 0659).
+
+### Changed
+
+- The minimum Rust version is now 1.89 (was 1.88).
+- Schema 6 databases now default to the `full` retention profile. History is
+  kept and the journal grows; set `GENESIS_RETENTION=frontier_only` to restore
+  folding at every checkpoint.
+
+## [0.2.10] - 2026-10-17
+
 ### Security
 
 - The standalone server now fails closed when bound outside loopback without a

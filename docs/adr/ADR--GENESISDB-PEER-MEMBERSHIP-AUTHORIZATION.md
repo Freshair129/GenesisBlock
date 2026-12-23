@@ -225,9 +225,85 @@ build, independent bypass review, and exact-head CI pass. Existing WAL records
 remain intact; no proof of concept or reproduction steps are included in this
 public-facing record.
 
+## Proposed amendment: source records by reference (NOT IN FORCE)
+
+**Status:** Proposed 2026-12-23 and deferred to v0.3.0 by D7. The accepted decision above stays in force until
+the owner approves this text. It applies only if part B of the
+[journal format amendment](../SPEC--GENESISDB-JOURNAL-FORMAT-V1.md#9-proposed-amendment-checkpoint-reliability-not-in-force)
+is implemented. **Risk (R8):** HIGH, security-sensitive.
+
+### Context
+
+A compacted row carries its full source transaction as proof. A batch of N rows
+stores about N copies, and verification repeats for each copy. A source above
+1 MiB can never be folded.
+
+### Proposed decision
+
+Store each source once in the base segment. Each compacted row refers to it by
+SHA-256. What is proven does not change, only where the proof is stored.
+
+| Check | Today (V2) | Proposed (V3) |
+|---|---|---|
+| Source signature against the roster key | For each row | Once for each source and pass |
+| Source transaction binds its revisions | For each row | Once for each source and pass |
+| Row matches the source exactly | For each row | For each row |
+| Signer has `MASTER` authority where required | For each row | For each row |
+| Relay signature | Covers the row and the full proof | Covers the row and the proof's SHA-256 |
+
+```mermaid
+sequenceDiagram
+  participant R as Reader
+  participant T as Source table
+  R->>T: Load source records and hash the stored bytes
+  R->>T: Verify each source signature and revision binding once
+  loop Each compacted row
+    R->>T: Look up the source by hash
+    T-->>R: Verified source, or reject
+    R->>R: Match row, check MASTER authority, verify relay signature
+  end
+```
+
+### Rules
+
+1. The V3 relay signature covers a new domain string for each envelope type, the
+   relay peer ID, the canonical row event, every referenced hash, the envelope
+   version and, for a revision checkpoint, the local frame sequence.
+2. The reader computes the hash from the stored bytes. It never trusts a hash
+   that is written next to them.
+3. A source must have an ordinary 64-byte signature. A compacted envelope or a
+   P6 control event is not a valid source.
+4. A verification result may be reused only in the same pass, for the same bytes
+   and the same roster. It is never saved to disk or kept across a roster change.
+5. Row matching, `MASTER` authority and the ordered authorization state are
+   always checked for each row. They are never reused.
+6. The same reuse applies to V1 and V2 proofs, keyed by the hash of the proof.
+   Otherwise a database that v0.2.10 folded would still take N³ time to check.
+7. A V3 envelope received from a peer, a REST client or any public
+   reconciliation call is rejected. Only a local base segment may contain one.
+8. A source record grants nothing by itself. It is not replayed, and a source
+   that no row refers to makes the segment invalid.
+
+### Consequences
+
+- Trust now also depends on the collision resistance of SHA-256, which segment
+  footers and backup bundles already rely on.
+- v0.2.10 cannot open a database after such a fold.
+- A responder must sign a self-contained V2 envelope before it sends a row.
+
+### Alternatives
+
+| Option | Result |
+|---|---|
+| Raise the 1 MiB limit only | Rejected. Size still grows as N² and time as about N³. |
+| Drop the source and trust the relay signature | Rejected. A relay could then create `MASTER` state. |
+| Smaller batches | Rejected. The second checkpoint of 1,000 nodes in batches of 32 did not finish in 90 s. |
+| Do not fold by default, and defer this amendment | Chosen for v0.2.11. See section 9.6 of the journal format spec. |
+
 ## Changelog
 
 | Version | Date | Status | Summary |
 |---|---|---|---|
 | 1.0.0 | 2026-10-16 | accepted | Adopt a closed static roster, signed gossip envelopes, MASTER-role enforcement, and fixed-roster quorum for security fixes #236 and #237. |
 | 1.0.1 | 2026-10-16 | accepted | Require compacted revision source proofs to use the accumulated batch authorization overlay. |
+| proposed | 2026-12-23 | proposed | Source records by reference. Not in force until the owner approves it. |

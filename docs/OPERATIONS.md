@@ -30,6 +30,49 @@ plan a database migration before reaching it. Keep both ledgers with `identity.b
 and the WAL because they preserve anti-equivocation and commit idempotency across
 restarts.
 
+## Journal growth and retention
+
+Since v0.2.11, schema 6 databases use the `full` retention profile when no
+profile is set. A checkpoint writes the snapshot and does not fold the journal,
+so the journal grows with every write. Replaced vectors also stay in memory.
+
+- Choose a profile with `GENESIS_RETENTION` (standalone server) or
+  `OpenOptions.retention` (embedded): `full`, `frontier_only` or
+  `budget:<bytes>`.
+- A fold on schema 6 keeps every source transaction, so it does not shrink graph
+  data. A fold whose result would exceed 128 MiB is skipped and logs
+  `JOURNAL_FOLD_SKIPPED`. The data stays in the journal.
+- One commit is limited to 64 MiB. Larger atomic calls return
+  `JOURNAL_FRAME_TOO_LARGE`; bulk calls split automatically.
+- The C ABI cannot select a profile yet.
+
+## Upgrading from v0.2.9 or v0.2.10
+
+Back up the database directory first, then start v0.2.11 on it. No migration
+step is needed.
+
+- Checked on Linux with databases written by the official v0.2.9 and v0.2.10
+  servers (100 nodes), and with one that v0.2.9 could no longer open
+  (`corrupt segment`, 4,700 vectors): all nodes and the test edge were present.
+- A database that v0.2.10 left unopenable after a large batch has not been
+  tried.
+- A batch that v0.2.10 acknowledged and then discarded is not in the database.
+  Load it again.
+
+## Damaged journal tail
+
+After a crash or power loss the last write in `wal/active.gwal` can be
+incomplete.
+
+- **Zero fill, or an unfinished last frame:** the engine copies the removed
+  bytes to `wal/active.gwal.torn-<offset>`, logs `JOURNAL_TAIL_TRUNCATED` and
+  opens. Check that your latest writes are present. Keep the copy until you
+  have.
+- **Any other damage** (a complete frame with a bad checksum, an impossible
+  length, or a valid frame after the damage): open fails with
+  `JOURNAL_PREFLIGHT_FAILED` naming the offset, and nothing is changed. Keep a
+  copy of the directory and restore from a backup.
+
 ## Backup
 
 The database is durable via the WAL, but a consistent backup should capture a
