@@ -4600,6 +4600,7 @@ const ACTIVE_SEAL_THRESHOLD: u64 = 64 * 1024 * 1024;
 /// change the v1 wire format; they prevent a malformed length or compressed
 /// body from being classified as a harmless tear or expanded without bound.
 const MAX_JOURNAL_FRAME_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+const JOURNAL_FRAME_TOO_LARGE: &str = "JOURNAL_FRAME_TOO_LARGE";
 const MAX_JOURNAL_SEGMENT_BODY_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_JOURNAL_SEGMENT_FILE_BYTES: u64 =
     MAX_JOURNAL_SEGMENT_BODY_BYTES + (SEG_HEADER_LEN + SEG_FOOTER_LEN) as u64;
@@ -4659,6 +4660,30 @@ fn lz4_frame_decompress_bounded(
 
 fn frame_crc(seq: u64, payload: &[u8]) -> u32 {
     crc32c::crc32c_append(crc32c::crc32c(&seq.to_le_bytes()), payload)
+}
+
+/// Refuse an event whose frame no reader would accept (spec 9.4). Call it
+/// before the append and before any change to memory or the projection.
+fn ensure_frame_fits(event: &SignedEvent) -> Result<()> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Counter(0);
+    serde_json::to_writer(&mut size, event).map_err(|e| Error::from_reason(e.to_string()))?;
+    if size.0 > MAX_JOURNAL_FRAME_PAYLOAD_BYTES {
+        return Err(Error::from_reason(format!(
+            "{JOURNAL_FRAME_TOO_LARGE}: {}; limit {MAX_JOURNAL_FRAME_PAYLOAD_BYTES}",
+            size.0
+        )));
+    }
+    Ok(())
 }
 
 fn encode_frame(out: &mut Vec<u8>, seq: u64, payload: &[u8]) {
@@ -16086,6 +16111,7 @@ impl Storage {
     fn append_wal_event(&self, event: &Event) -> Result<u64> {
         let (ack_tx, ack_rx) = unbounded();
         let signed_event = self.sign_event(event);
+        ensure_frame_fits(&signed_event)?;
         self.wal_sender
             .send(WalMsg::Append(Box::new(signed_event), ack_tx))
             .map_err(|_| Error::from_reason("wal disconnected"))?;
@@ -24328,6 +24354,7 @@ impl Storage {
         }
         self.preflight_collection_event(&signed_event.event)?;
         self.preflight_signed_relational_event(&signed_event)?;
+        ensure_frame_fits(&signed_event)?;
         let (ack_tx, ack_rx) = unbounded();
         let event = signed_event.event.clone();
         let revision_checkpoint = match &signed_event.event {
@@ -30057,6 +30084,26 @@ impl Storage {
     // ONE WAL fsync (vs one fsync per item). Chunked to bound the size of a
     // single serialized batch / fsync.
     const BULK_CHUNK: usize = 1024;
+    /// Commit one bulk chunk, halving it while its frame would be too large.
+    fn commit_bulk_chunk<T: Clone>(
+        &self,
+        mut chunk: Vec<T>,
+        batch: &dyn Fn(Vec<T>) -> BatchInput,
+    ) -> Result<()> {
+        if chunk.len() < 2 {
+            return self.execute_batch(batch(chunk)).map(drop);
+        }
+        match self.execute_batch(batch(chunk.clone())) {
+            Ok(_) => Ok(()),
+            Err(error) if error.to_string().contains(JOURNAL_FRAME_TOO_LARGE) => {
+                let rest = chunk.split_off(chunk.len() / 2);
+                self.commit_bulk_chunk(chunk, batch)?;
+                self.commit_bulk_chunk(rest, batch)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn bulk_add_nodes(&self, inputs: Vec<NodeInput>) -> Result<()> {
         let mut it = inputs.into_iter();
         loop {
@@ -30064,8 +30111,8 @@ impl Storage {
             if chunk.is_empty() {
                 break;
             }
-            self.execute_batch(BatchInput {
-                nodes: chunk,
+            self.commit_bulk_chunk(chunk, &|nodes| BatchInput {
+                nodes,
                 edges: Vec::new(),
             })?;
         }
@@ -30078,9 +30125,9 @@ impl Storage {
             if chunk.is_empty() {
                 break;
             }
-            self.execute_batch(BatchInput {
+            self.commit_bulk_chunk(chunk, &|edges| BatchInput {
                 nodes: Vec::new(),
-                edges: chunk,
+                edges,
             })?;
         }
         Ok(())
