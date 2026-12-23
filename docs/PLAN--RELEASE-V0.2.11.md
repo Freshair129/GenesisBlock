@@ -2,7 +2,7 @@
 title: "Release Plan: GenesisBlockDB v0.2.11"
 doc_id: "PLAN--RELEASE-V0.2.11"
 status: draft
-version: "0.1.0"
+version: "0.2.0"
 updated: "2026-12-23"
 owner: "GenesisBlockDB Engineering"
 ---
@@ -11,26 +11,29 @@ owner: "GenesisBlockDB Engineering"
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship a patch release on the 0.2.x line that fixes two defects in v0.2.10: stored vectors that search cannot reach, and checkpoints that hang or leave a database unopenable after a batch insert.
+**Goal:** Ship a patch release on the 0.2.x line that fixes two problems in v0.2.10: stored vectors that search cannot reach, and checkpoints that never complete or leave a database unopenable.
 
 **Architecture:** Branch `release/0.2.x` from tag `v0.2.10`, not from `main`. Backport the vector fix and the CI repairs. Fix the checkpoint regression behind its own root-cause and design approval, then forward-port it to `main`.
 
 **Tech Stack:** Rust (`genesis-block-native`), NAPI-RS, GitHub Actions, npm, GHCR, Homebrew, Scoop.
 
-**Spec:** [`ADR--GENESISDB-RETIRE-KIMPACT`](adr/ADR--GENESISDB-RETIRE-KIMPACT.md) (release compatibility boundary), [`SPEC--GENESISDB-JOURNAL-FORMAT-V1`](SPEC--GENESISDB-JOURNAL-FORMAT-V1.md), [`VERSION`](VERSION.md), [issue #294](https://github.com/Freshair129/GenesisBlock/issues/294).
+**Spec:** [`ADR--GENESISDB-RETIRE-KIMPACT`](adr/ADR--GENESISDB-RETIRE-KIMPACT.md) (release compatibility boundary), [`SPEC--GENESISDB-JOURNAL-FORMAT-V1`](SPEC--GENESISDB-JOURNAL-FORMAT-V1.md), [`VERSION`](VERSION.md), [issue #294](https://github.com/Freshair129/GenesisBlock/issues/294), [`RCA--CHECKPOINT-FOLD-REOPEN-2026-12-23`](../.brain/rca/RCA--CHECKPOINT-FOLD-REOPEN-2026-12-23.md).
 
 **Risk (R8):** HIGH, because Task 4 changes journal checkpoint behaviour. **Complexity (R10):** C-3.
 
-**Status:** Proposed. Nothing in this plan has been implemented or approved.
+**Status:** The owner approved D1 to D4 on 2026-12-23. Task 3 is complete. The Task 4 design (D5) awaits approval, and no engine code has changed.
 
 ## Decisions for the owner
+
+D1 to D4 are approved as recommended. D5 is open.
 
 | # | Decision | Recommendation | Reason |
 |---|---|---|---|
 | D1 | Release base | `v0.2.10`, not `main` | `main` contains #280, which removes `impact`, `alpha` and HQL `ALPHA`. Its ADR says that `main` is not a drop-in release of this version and that mixed-version use is not qualified. Release `main` later as `v0.3.0`. |
-| D2 | Ship the vector fix alone, or hold it for the checkpoint fix | Hold | Users on v0.2.9 do not have the checkpoint defect. A v0.2.11 without that fix would move them onto it. |
+| D2 | Ship the vector fix alone, or hold it for the checkpoint fix | Hold | v0.2.10 cannot checkpoint a store that holds real-valued embeddings. A v0.2.11 without that fix would move v0.2.9 users onto it. Task 3 corrected the original reason: v0.2.9 also has one of the three causes, the 128 MiB segment limit. |
 | D3 | Also backport #283 and #292 | No, defer to `v0.3.0` | Both conflict in `src/lib.rs` and are HIGH risk. Known limit: a journal folded before #239 can still fail to checkpoint on v0.2.11. |
 | D4 | Also backport #287 (row lookup join order) | No, unless a 0.2.x consumer needs it | It applies cleanly, but its wall-clock test failed on Windows CI on 2026-11-25 and 2026-12-16. |
+| D5 | Checkpoint fix design (Task 4) | A + B + C + D | See Task 4. A must not ship without C. |
 
 ## Evidence
 
@@ -66,7 +69,15 @@ Existing databases therefore recover on upgrade, without a migration.
 | 600 | Not finished in about 9 minutes |
 | 600 with `GENESIS_RETENTION=full` | Under 0.1 s, restarts normally |
 
-**Likely cause:** #239 made each folded event carry a proof that contains its whole source transaction. A batch of N nodes then stores N copies of N nodes. `BULK_CHUNK` is 1,024, so N can be 1,024. Task 3 must confirm this.
+**Causes, confirmed by Task 3** (details in the RCA):
+
+| Cause | Effect | Affected |
+|---|---|---|
+| JSON float parsing is not exact, so stored signatures stop verifying | Checkpoint always fails with real-valued data, even with 5 nodes. Data is kept, but the journal grows. | `v0.2.10`, `main` |
+| Each folded event carries its whole source transaction (#239) | Checkpoint size grows as N² and verification as about N³ for a batch of N. A batch of 20 vectors (1,536 dimensions) exceeds a 1 MiB proof limit and never checkpoints. | `v0.2.10`, `main` |
+| The fold writes segments above the reader's 128 MiB limit | The database cannot be opened | `v0.2.9`, `v0.2.10`, `main` |
+
+The probes in the table above used integer embeddings, which hide the first cause.
 
 **Regression check:** `v0.2.10` + `hnsw_rs` 0.3.5 passed 1,183 tests in 149 test binaries with no assertion failures. Four binaries did not finish here: `concurrency` and `hnsw_capacity_tests` ran out of memory, and `hql_cypher_tests` and `rebuild_from_truth_tests` reached a 25-minute limit. CI must cover these.
 
@@ -113,50 +124,41 @@ Existing databases therefore recover on upgrade, without a migration.
 - [ ] **Step 2:** Run `cargo test --locked --no-default-features --test hnsw_reachability_tests`. Expected: 1 passed.
 - [ ] **Step 3:** Commit.
 
-### Task 3: Root cause of the checkpoint regression
+### Task 3: Root cause of the checkpoint regression (complete)
 
 **Files:**
-- Create: `.brain/rca/RCA--COMPACTION-PROOF-BATCH-GROWTH.md`
-- Test: `tests/checkpoint_batch_growth_tests.rs`
+- Create: `.brain/rca/RCA--CHECKPOINT-FOLD-REOPEN-2026-12-23.md`
 
-- [ ] **Step 1:** Write the failing tests. Each opens a new store with default retention, inserts, calls `flush_index()`, calls `save_state()` twice, drops the store and reopens it.
-
-```rust
-#[test] fn bulk_600_nodes_checkpoints_twice_and_reopens() {
-    // 600 nodes, 4 dimensions, one bulk_add_nodes call
-    assert!(first_save.is_ok() && second_save.is_ok());
-    assert!(reopened.is_ok());
-    assert_eq!(reopened_node_count, 600);
-}
-#[test] fn folded_journal_size_is_linear_in_batch_size() {
-    // journal bytes after one checkpoint, batches of 100 and 400 nodes
-    assert!(bytes_400 <= bytes_100 * 8);
-}
-```
-
-- [ ] **Step 2:** Run them on `v0.2.9` and `v0.2.10`. Expected: they pass on `v0.2.9` and fail on `v0.2.10`.
-- [ ] **Step 3:** Bisect between the tags to confirm or reject #239 (`b463eb81`) as the first bad commit.
-- [ ] **Step 4:** Explain each observed error separately: `COMPACTION_BASE_EVENT_PROOF_INVALID`, `JOURNAL_PREFLIGHT_FAILED`, and the `SYNC_AUTH_REQUIRED` seen on a 1,000-node batch.
-- [ ] **Step 5:** Record the RCA with symptom, evidence, root cause, why detection failed, and prevention.
+- [x] **Step 1:** Write failing tests. The RCA appendix holds five tests. They move to `tests/checkpoint_batch_growth_tests.rs` with the fix, because they fail on `main` today.
+- [x] **Step 2:** Run them on `v0.2.9`, `v0.2.10` and `main`. Four pass on `v0.2.9`, none pass on `v0.2.10`, and one passes on `main`.
+- [x] **Step 3:** Confirm the first bad commit. `b463eb81` (#239) introduced the batch growth and exposed the float defect. Its parent passes both cases. The segment limit is older (`691db5c6`).
+- [x] **Step 4:** Explain each error. `SYNC_AUTH_REQUIRED` comes from float parsing. `JOURNAL_PREFLIGHT_FAILED: corrupt segment` and `COMPACTION_BASE_EVENT_PROOF_INVALID` both come from a segment above the reader limit.
+- [x] **Step 5:** Record the RCA.
 
 ### Task 4: Checkpoint fix (stops for owner approval)
 
-Candidate designs, for the Task 3 RCA to choose between:
+| Part | Change | Fixes | Risk (R8) |
+|---|---|---|---|
+| A | Enable `float_roundtrip` in `serde_json` | Checkpoints that always fail | MEDIUM |
+| B | Store each source transaction once per base segment, reference it by hash, and replace the 1 MiB limit for it | Batch growth, and batches that never checkpoint | HIGH, format change |
+| C | Before publishing a base segment, check that it is within the reader limit. If not, keep the existing journal and report the reason. | New unopenable databases | MEDIUM |
+| D | Let the reader open existing base segments above 128 MiB, up to a higher fixed limit | Databases that already fail to open | MEDIUM |
+| E | Split a large base into several segments | The size ceiling itself | HIGH, format change |
 
-| Option | Effect | Limit |
-|---|---|---|
-| A. Store each source transaction once per base segment and reference it by hash | Removes the N × N growth | Changes journal contents. Needs a format decision and a downgrade statement. |
-| B. Lower `BULK_CHUNK` from 1,024 to 32 | One line. 600 nodes then pass. | Not sufficient: with 1,000 and 3,000 nodes the second checkpoint did not finish in 90 s. Does not cover `execute_batch`. |
-| C. Verify a new base segment before it replaces the old journal | Prevents an unopenable database | Does not fix the slowdown. |
+**Recommendation:** A, B, C and D in v0.2.11, and E in v0.3.0.
 
-**Recommendation:** A plus C. B is a fallback only.
+- **A needs C.** With A alone, a store of 800 vectors (1,536 dimensions) checkpointed and then could not be opened. Merge C first.
+- **B prevents downgrade.** v0.2.10 could not open a database after v0.2.11 folds it. The release notes must say so.
+- **Known limit until E:** a store above the limit keeps its full journal and does not fold. It stays correct but uses more disk.
+- **A, C and D without B is not enough.** One batch of 20 vectors (1,536 dimensions) still could not checkpoint with A applied.
+- **Rejected:** lowering `BULK_CHUNK` to 32. With 1,000 and 3,000 nodes, the second checkpoint did not finish in 90 s.
 
-- [ ] **Step 1:** Propose the chosen design as an update to `SPEC--GENESISDB-JOURNAL-FORMAT-V1` and `ADR--GENESISDB-PEER-MEMBERSHIP-AUTHORIZATION`. **Stop for owner approval.**
-- [ ] **Step 2:** Add one failing test for each of the first four Review Focus items to `tests/checkpoint_batch_growth_tests.rs`.
-- [ ] **Step 3:** Implement the approved design.
+- [ ] **Step 1:** Propose the approved parts as updates to `SPEC--GENESISDB-JOURNAL-FORMAT-V1` and `ADR--GENESISDB-PEER-MEMBERSHIP-AUTHORIZATION`. **Stop for owner approval.**
+- [ ] **Step 2:** Add the RCA tests, plus one failing test for each of the first four Review Focus items.
+- [ ] **Step 3:** Implement in the order C, D, A, B, with one commit for each.
 - [ ] **Step 4:** Run `cargo test --locked --no-default-features --test checkpoint_batch_growth_tests`. Expected: all pass.
 - [ ] **Step 5:** Run `gossip_membership_security_tests`, `journal_format_tests` and `wal_compaction_tests`. Expected: all pass with no assertion changed.
-- [ ] **Step 6:** Compare bulk ingest and checkpoint time with `v0.2.9`, and record both in the pull request.
+- [ ] **Step 6:** Compare bulk ingest, open and checkpoint time with `v0.2.9`, and record the results in the pull request.
 
 ### Task 5: Upgrade and recovery
 
@@ -165,7 +167,7 @@ Candidate designs, for the Task 3 RCA to choose between:
 - Modify: `docs/OPERATIONS.md`
 
 - [ ] **Step 1:** Open copies of databases written by the official v0.2.9 and v0.2.10 servers. Assert that node count, edge count and one vector query match.
-- [ ] **Step 2:** Using a database that v0.2.10 left unopenable, determine whether the data can be recovered. This is unknown today.
+- [ ] **Step 2:** Open databases that v0.2.9 and v0.2.10 left unopenable. In Task 3, two databases broken by large vector data opened with every node once the limit was raised. One broken by a large batch has not been tried.
 - [ ] **Step 3:** Document the result, the affected versions, and the workaround: set `GENESIS_RETENTION=full` before loading batches. State that this keeps full history and uses more disk.
 
 ### Task 6: Version and changelog
@@ -186,18 +188,18 @@ Candidate designs, for the Task 3 RCA to choose between:
 - [ ] **Step 5:** Update `Formula/` and `bucket/`, which still install v0.2.7, and run the `package-manager-consumer.yml` workflow.
 - [ ] **Step 6:** Owner decides whether to run `npm deprecate` on 0.2.10.
 
-**Rollback:** move the npm `latest` tag and the GHCR `latest` tag back, and publish a corrected `0.2.12`. Do not reuse or move the `v0.2.11` tag. Rolling back to v0.2.10 restores both defects, and v0.2.9 lacks the #239 and #240 security fixes.
+**Rollback:** move the npm `latest` tag and the GHCR `latest` tag back, and publish a corrected `0.2.12`. Do not reuse or move the `v0.2.11` tag. Rolling back to v0.2.10 restores the defects, and part B would prevent it from opening folded databases. v0.2.9 lacks the #239 and #240 security fixes and has the 128 MiB defect.
 
 ### Task 8: Forward-port to `main`
 
 - [ ] **Step 1:** Merge PR #295 into `main` after updating its branch. Its clippy failure is already fixed on `main`.
-- [ ] **Step 2:** Port Task 3 tests and the Task 4 fix to `main`, which has the same defect.
+- [ ] **Step 2:** Port the RCA tests and the Task 4 fix to `main`, which has the same defects.
 - [ ] **Step 3:** Copy the `CHANGELOG.md` and `docs/VERSION.md` entries to `main`.
 - [ ] **Step 4:** Close PR #293. It has no remaining difference from `main`.
 
 ## Exit criteria
 
-- Task 3 and Task 4 tests pass on Linux, Windows and macOS.
+- The RCA tests and Task 4 tests pass on Linux, Windows and macOS.
 - Databases from v0.2.9 and v0.2.10 open and return the same data.
 - Published npm, GHCR and server artifacts pass their consumer checks.
 - `main` contains both fixes.
