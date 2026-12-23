@@ -30,6 +30,22 @@ plan a database migration before reaching it. Keep both ledgers with `identity.b
 and the WAL because they preserve anti-equivocation and commit idempotency across
 restarts.
 
+## Journal growth and retention
+
+Since v0.2.11, schema 6 databases use the `full` retention profile when no
+profile is set. A checkpoint writes the snapshot and does not fold the journal,
+so the journal grows with every write. Replaced vectors also stay in memory.
+
+- Choose a profile with `GENESIS_RETENTION` (standalone server) or
+  `OpenOptions.retention` (embedded): `full`, `frontier_only` or
+  `budget:<bytes>`.
+- A fold on schema 6 keeps every source transaction, so it does not shrink graph
+  data. A fold whose result would exceed 128 MiB is skipped and logs
+  `JOURNAL_FOLD_SKIPPED`. The data stays in the journal.
+- One commit is limited to 64 MiB. Larger atomic calls return
+  `JOURNAL_FRAME_TOO_LARGE`; bulk calls split automatically.
+- The C ABI cannot select a profile yet.
+
 ## Backup
 
 The database is durable via the WAL, but a consistent backup should capture a

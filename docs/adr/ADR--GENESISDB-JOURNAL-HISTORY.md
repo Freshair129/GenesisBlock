@@ -160,10 +160,50 @@ Recovery must preserve one stable mapping from each public node ID to its intern
 - [x] Lead review
 - [x] USER approval (2026-08-17: replica-local tx-time semantics, `stable_frontier` redefinition, zstd-sys C dep gated on mobile CI, provisional budget defaults — all approved) → status `accepted`; WP-1.2/1.3 unlocked
 
+## 7. Amendment: `full` is the default profile
+
+**Status:** The owner approved the direction (D7 in [PLAN--RELEASE-V0.2.11](../PLAN--RELEASE-V0.2.11.md)) on 2026-12-23 and approved this text the same day. It applies from v0.2.11. **Risk (R8):** MEDIUM. It changes default behaviour but no file format.
+
+**Context.** D3 names `budget` as the default, but the engine shipped with `frontier_only`. In schema 6 a fold keeps every signed source transaction, so it does not reduce graph data. It can also fail or exceed the segment limit. The measurements are in section 9.6 of the [journal format spec](../SPEC--GENESISDB-JOURNAL-FORMAT-V1.md).
+
+**Decision**
+
+| Case | Profile |
+|---|---|
+| Caller sets a profile | That profile, unchanged |
+| No profile, storage is schema 6 | **`full`** |
+| No profile, storage is schema 5 | `frontier_only`, as today. A fold still saves space there. |
+
+- This replaces the "Default for" column of D3. The meaning of each profile does not change.
+- An existing schema 6 database switches when v0.2.11 opens it. Its base segment stays, and its history horizon stops advancing.
+- The rule also applies to mobile. The C ABI cannot select a profile today, so mobile apps cannot opt out until it can.
+
+**Consequences**
+
+- A default checkpoint writes the snapshot only. It is fast and cannot create a large base segment.
+- `tx_as_of` queries work by default from the current horizon onward. Capabilities report `full` instead of `none`.
+- The journal grows with every write until the caller runs `compact()` or chooses another profile. For schema 6 graph data a fold does not shrink it either.
+- **Memory:** index compaction keeps the vectors of replaced and deleted nodes while history is retained. Applications that often replace embeddings will use more RAM than with `frontier_only`. They can set `frontier_only` explicitly, subject to the fold limit. The size of this effect has not been measured.
+- Deleted data stays in the journal. This is already true after a schema 6 fold, because the source transactions stay.
+
+**Documents and tests to change together with the code**
+
+| File | Change |
+|---|---|
+| `README.md` (three places) | "`full` (default: keeps history and does not fold at a checkpoint), `frontier_only` (folds at every checkpoint), or `budget:<bytes>`". Remove "cost-neutral". |
+| `src/lib.rs`, `index.d.ts` | Option comments that name the default |
+| `docs/SPEC--GENESISDB-EPOCH-HNSW.md` | State that cost neutrality needs an explicit `frontier_only` |
+| `docs/OPERATIONS.md` | Journal growth, and how to choose a profile |
+| `tests/retention_wp13_tests.rs` | `frontier_only_default_folds_every_checkpoint` asserts the old default. Split it: explicit `frontier_only` folds, and the default does not. |
+| Other tests that open without a profile and expect a fold | Set `frontier_only` explicitly. Do not change their assertions. |
+
+**Alternatives.** Keep `frontier_only` and ship source records by reference in v0.2.11: deferred to v0.3.0, because it changes the format and security code and still folds only about 700 vectors. Use `budget` by default: rejected for now, because it folds once the budget is exceeded and then meets the same limits.
+
 ## CHANGELOG
 
 | Version | Date | Summary |
 |---|---|---|
+| accepted | 2026-12-23 | Section 7: `full` is the default profile for schema 6 |
 | accepted | 2026-08-17 | USER approved all four gate decisions; WP-1.2/1.3 unlocked |
 | draft-2 | 2026-08-17 | Panel findings incorporated: fold-based retention replaces bare-drop; I9 added; D2 rewritten (unsigned frame header, replica-local, stable_frontier redefined, fetch_max retired); D4 sync cursor + beyond_horizon bootstrap; migration/downgrade rules; WP-1.1 marked landed (4072cc9) |
 | draft-1 | 2026-08-17 | Initial draft from GNSE review + verified code facts |

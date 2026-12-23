@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.11] - unreleased
+
+### Fixed
+
+- **Acknowledged data could be lost.** In v0.2.10 one commit larger than 64 MiB
+  (for example about 730 vectors of 1,536 dimensions in one `bulk_add_nodes`
+  call) returned success and was later discarded. Bulk calls now split, and
+  atomic calls return `JOURNAL_FRAME_TOO_LARGE`. A batch that was already lost
+  cannot be recovered from the database and must be loaded again.
+- Checkpoints of real-valued data failed with `SYNC_AUTH_REQUIRED` because JSON
+  floats were not parsed exactly.
+- Databases could become unopenable (`corrupt segment`) after a checkpoint wrote
+  a segment above the reader limit. The writer now stays within 128 MiB, and
+  64-bit desktop and server builds read existing segments up to 2 GiB.
+- Some stored vectors could be unreachable by search (`hnsw_rs` 0.3.5).
+
+### Changed
+
+- Schema 6 databases now default to the `full` retention profile. History is
+  kept and the journal grows; set `GENESIS_RETENTION=frontier_only` to restore
+  folding at every checkpoint.
+
 ### Security
 
 - The standalone server now fails closed when bound outside loopback without a

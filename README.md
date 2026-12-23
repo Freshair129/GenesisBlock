@@ -405,7 +405,7 @@ Tracked in [#166](https://github.com/Freshair129/GenesisBlock/issues/166).
 
 - **Hybrid queries in one engine**: HNSW vector search, index-backed graph traversal, and SQL-projected property filtering fused in-process — no cross-store glue code.
 - **Bitemporal time travel on two axes**: `valid_at` (when a fact was true in the world) and `tx_as_of` (what the database believed at a past commit) over a framed, signed journal; `recorded_at` is queryable and `caused_by` provenance chains automatically on supersede. Correctness is pinned by a dedicated matrix suite (`tests/bitemporal_matrix_wp31_tests.rs`).
-- **Retention profiles**: `frontier_only` (default — folds history at every checkpoint, cost-neutral) or `full` (keeps the replayable journal for time travel); the fold is the single history-destruction boundary, and questions beyond the retained horizon fail loudly (`beyond_horizon`) instead of returning silently wrong answers.
+- **Retention profiles**: `full` (default — keeps history and does not fold at a checkpoint) or `frontier_only` (folds at every checkpoint); the fold is the single history-destruction boundary, and questions beyond the retained horizon fail loudly (`beyond_horizon`) instead of returning silently wrong answers.
 - **Measured cross-dimension advantage**: fused vector+graph+AS-OF queries run **115–188× faster** than the equivalent DIY single-file SQLite assembly at 100k nodes × 1024 dims ([moat verdict](docs/REPORT--G3-MOAT-VERDICT.md)) — disclosed honestly: bulk ingest is currently slower than SQLite's, and the corpus is synthetic (real-corpus run scheduled).
 - **Vector memory that scales down**: per-collection vector spaces (own model/dim/metric), asynchronous HNSW indexing, F16/SQ8/BQ quantization with an off-RAM rerank sidecar, and WAL compaction/checkpointing.
 - **Embedded everywhere**: Node.js N-API addon, standalone Axum REST server, MCP server, Python and Go SDKs — plus a C FFI (`genesisdb_*`) powering iOS and Android native surfaces and a React Native package, all from the same crate.
@@ -508,7 +508,7 @@ Agent context: [AGENT.md](AGENT.md) · Contributor workflow: [CONTRIBUTING.md](C
 
 - **Framed, signed journal as the durability authority** (`wal/active.gwal` + sealed, checksummed history segments): every mutation is a sequenced frame (`frame_seq`); acked writes replay from the durable frontier after any crash. Legacy `genesis-graph.wal` databases migrate transparently on open.
 - **Snapshot instant-load**: materialized state files (`state.json`, `nodes.bin`, `edges.bin`, per-collection `vec_<name>.bin`) let reopen skip full replay; the journal remains the source of truth and rebuildable projections never outrank it.
-- **Retention profiles** chosen at `open()`: `frontier_only` (default — fold at every checkpoint, cost-neutral), `full` (keep the replayable tx-time history), or `budget:<bytes>`. The fold is the single history-destruction boundary; time-travel questions past the retained horizon fail loudly with `beyond_horizon`.
+- **Retention profiles** chosen at `open()`: `full` (default — keeps history and does not fold at a checkpoint), `frontier_only` (folds at every checkpoint), or `budget:<bytes>`. The fold is the single history-destruction boundary; time-travel questions past the retained horizon fail loudly with `beyond_horizon`.
 - **WAL compaction / checkpointing** to live state, embedded SQLite projection for properties/labels/app tables, and governance/consensus primitives (tiers, ed25519-signed events, CRDT sync).
 
 ### Query surface
@@ -534,7 +534,7 @@ Agent context: [AGENT.md](AGENT.md) · Contributor workflow: [CONTRIBUTING.md](C
   and `fvec_<name>.bin` are materialized on-disk state used for fast reload and recovery —
   they never outrank the journal in the durability contract.
 - The **retention profile** decides how much transaction-time history the journal keeps
-  (`frontier_only` default / `full` / `budget:<bytes>`); folding history is the only
+  (`full` default / `frontier_only` / `budget:<bytes>`); folding history is the only
   operation that destroys it, and queries past the retained horizon fail loudly.
 - `projection.sqlite` is an engine-owned, rebuildable relational projection. It is not a
   caller-owned database and should not be written directly.
