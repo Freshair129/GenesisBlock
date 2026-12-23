@@ -1411,10 +1411,7 @@ fn matches_sequence_node(
             }
         }
     }
-    if !matches_pattern_properties(&constraint.properties, record, input_row, budget, hydrated)? {
-        return Ok(false);
-    }
-    Ok(true)
+    matches_pattern_properties(&constraint.properties, record, input_row, budget, hydrated)
 }
 
 struct SequencePathV2 {
