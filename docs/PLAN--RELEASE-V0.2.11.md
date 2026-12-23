@@ -123,8 +123,8 @@ The limit is reached at about 727 such vectors in one batch. With `GENESIS_RETEN
 - Modify: `scripts/docker-registry-smoke.sh`, `src/query/hql2/exec.rs`
 
 - [ ] **Step 1:** Owner creates `release/0.2.x` at `v0.2.10`.
-- [ ] **Step 2:** Add `'release/**'` to the `pull_request.branches` list in `test.yml`, `security.yml` and `mobile-build.yml`.
-- [ ] **Step 3:** Cherry-pick #241 (`d3eaec80`, `-m 1`), the workflow changes of `21eaca7f`, and the `exec.rs` change of `7c296b70`. All three were checked and apply cleanly.
+- [x] **Step 2:** Add `'release/**'` to the `pull_request.branches` list in `test.yml`, `security.yml` and `mobile-build.yml`.
+- [x] **Step 3:** Cherry-pick #241 (`d3eaec80`, `-m 1`), the workflow changes of `21eaca7f`, and the `exec.rs` change of `7c296b70`. All three were checked and apply cleanly.
 - [ ] **Step 4:** Open the pull request into `release/0.2.x`. Expected: `Tests` starts, and `fmt + clippy` passes on current stable Rust.
 - [ ] **Step 5:** Record the `Security Audit` result. Two exceptions in the tag expired on 2026-10-31, and RUSTSEC-2026-0459 and RUSTSEC-2026-0620 are open. Fix or get owner approval for a dated exception. Do not extend one silently.
 
@@ -134,9 +134,9 @@ The limit is reached at about 727 such vectors in one batch. With `GENESIS_RETEN
 - Modify: `Cargo.toml`, `Cargo.lock`, `studio/src-tauri/Cargo.lock`, `genesisblock-mobile/src-tauri/Cargo.lock`
 - Test: `tests/hnsw_reachability_tests.rs`
 
-- [ ] **Step 1:** Cherry-pick `a9e798b2` and `3fbe1f95` from PR #295. `CHANGELOG.md` conflicts; keep the release branch text, because Task 6 writes the entry.
-- [ ] **Step 2:** Run `cargo test --locked --no-default-features --test hnsw_reachability_tests`. Expected: 1 passed.
-- [ ] **Step 3:** Commit.
+- [x] **Step 1:** Cherry-pick `a9e798b2` and `3fbe1f95` from PR #295. `CHANGELOG.md` conflicts; keep the release branch text, because Task 6 writes the entry.
+- [x] **Step 2:** Run `cargo test --locked --no-default-features --test hnsw_reachability_tests`. Expected: 1 passed.
+- [x] **Step 3:** Commit.
 
 ### Task 3: Root cause of the checkpoint regression (complete)
 
@@ -171,8 +171,8 @@ The limit is reached at about 727 such vectors in one batch. With `GENESIS_RETEN
 
 - [x] **Step 1:** Propose the approved parts as updates to [`SPEC--GENESISDB-JOURNAL-FORMAT-V1`](SPEC--GENESISDB-JOURNAL-FORMAT-V1.md) section 9 and [`ADR--GENESISDB-PEER-MEMBERSHIP-AUTHORIZATION`](adr/ADR--GENESISDB-PEER-MEMBERSHIP-AUTHORIZATION.md).
 - [x] **Step 1b: Stop for owner approval** of the v0.2.11 text: spec sections 9.1 to 9.4 and 9.6, and section 7 of [`ADR--GENESISDB-JOURNAL-HISTORY`](adr/ADR--GENESISDB-JOURNAL-HISTORY.md), which also lists the README and test changes.
-- [ ] **Step 2:** Add the RCA tests, plus one failing test for each of the first four Review Focus items.
-- [ ] **Step 3:** Implement in the order F, C, D, A, then the default retention change, with one commit for each. The retention commit includes the README and test changes listed in the ADR.
+- [x] **Step 2:** Add the RCA tests, plus one failing test for each of the first four Review Focus items.
+- [x] **Step 3:** Implement in the order F, C, D, A, then the default retention change, with one commit for each. The retention commit includes the README and test changes listed in the ADR.
 - [ ] **Step 4:** Run `cargo test --locked --no-default-features --test checkpoint_batch_growth_tests`. Expected: all pass. `folded_journal_grows_linearly_with_batch_size` needs part B, so add it in v0.3.0.
 - [ ] **Step 5:** Run `gossip_membership_security_tests`, `journal_format_tests` and `wal_compaction_tests`. Expected: all pass with no assertion changed. Tests that expect a fold may set `frontier_only` explicitly.
 - [ ] **Step 6:** Compare bulk ingest, open and checkpoint time with `v0.2.9`, and record the results in the pull request. Also measure RAM and journal size after repeated replacement of the same embeddings, because `full` keeps old vectors.
@@ -185,16 +185,16 @@ The limit is reached at about 727 such vectors in one batch. With `GENESIS_RETEN
 
 - [ ] **Step 1:** Open copies of databases written by the official v0.2.9 and v0.2.10 servers. Assert that node count, edge count and one vector query match.
 - [ ] **Step 2:** Open databases that v0.2.9 and v0.2.10 left unopenable. In Task 3, two databases broken by large vector data opened with every node once the limit was raised. One broken by a large batch has not been tried.
-- [ ] **Step 3:** Document the result, the affected versions, and the workaround: set `GENESIS_RETENTION=full` and keep each batch small (for 1,536 dimensions, 500 vectors or fewer). State that a batch already lost by v0.2.10 cannot be recovered from the database and must be loaded again.
+- [x] **Step 3:** Document the result, the affected versions, and the workaround: set `GENESIS_RETENTION=full` and keep each batch small (for 1,536 dimensions, 500 vectors or fewer). State that a batch already lost by v0.2.10 cannot be recovered from the database and must be loaded again.
 
 ### Task 6: Version and changelog
 
 **Files:**
 - Modify: version files through the script, `docs/VERSION.md`, `CHANGELOG.md`
 
-- [ ] **Step 1:** Run `npm run version:set 0.2.11`, then update the engine row and history in `docs/VERSION.md`.
-- [ ] **Step 2:** In `CHANGELOG.md`, move the content already shipped in v0.2.10 from `[Unreleased]` to `[0.2.10] - 2026-10-17`. Add `[0.2.11]` with the three fixes, the new default retention, the affected version, and the workaround.
-- [ ] **Step 3:** Run `npm run version:check` and `npm run docs:validate`. Expected: both exit 0.
+- [x] **Step 1:** Run `npm run version:set 0.2.11`, then update the engine row and history in `docs/VERSION.md`.
+- [x] **Step 2:** In `CHANGELOG.md`, move the content already shipped in v0.2.10 from `[Unreleased]` to `[0.2.10] - 2026-10-17`. Add `[0.2.11]` with the three fixes, the new default retention, the affected version, and the workaround.
+- [x] **Step 3:** Run `npm run version:check` and `npm run docs:validate`. Expected: both exit 0.
 
 ### Task 7: Gate, tag and publish (owner)
 

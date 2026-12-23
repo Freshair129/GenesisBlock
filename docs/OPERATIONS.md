@@ -46,6 +46,19 @@ so the journal grows with every write. Replaced vectors also stay in memory.
   `JOURNAL_FRAME_TOO_LARGE`; bulk calls split automatically.
 - The C ABI cannot select a profile yet.
 
+## Upgrading from v0.2.9 or v0.2.10
+
+Back up the database directory first, then start v0.2.11 on it. No migration
+step is needed.
+
+- Checked on Linux with databases written by the official v0.2.9 and v0.2.10
+  servers (100 nodes), and with one that v0.2.9 could no longer open
+  (`corrupt segment`, 4,700 vectors): all nodes and the test edge were present.
+- A database that v0.2.10 left unopenable after a large batch has not been
+  tried.
+- A batch that v0.2.10 acknowledged and then discarded is not in the database.
+  Load it again.
+
 ## Backup
 
 The database is durable via the WAL, but a consistent backup should capture a
