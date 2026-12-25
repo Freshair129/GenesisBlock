@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Minimum supported Rust version is now 1.89 (required by the patched bundled SQLite).
+
 ### Added
 
 - Add authenticated `POST /v1/index/coverage/validate` for explicit structural
@@ -16,6 +20,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- RUSTSEC-2026-0459: upgrade `rusqlite` to 0.41 (`libsqlite3-sys` 0.39.1,
+  bundled SQLite 3.54.1). The read-only SQL surface now fails the query if its
+  sandbox limit, authorizer or deadline handler cannot be installed.
+- RUSTSEC-2026-0486: update `rustix` to 1.1.6.
+- RUSTSEC-2026-0620 (`curve25519-dalek`): recorded exception until 2027-03-25.
+  Only the AVX-512 backend is affected, and it is compiled only on nightly Rust.
+  Do not build this version with a nightly toolchain on x86_64.
+- RUSTSEC-2026-0543 (`chrono`, unmaintained): recorded exception until
+  2027-03-25; no patched release exists.
+- RUSTSEC-2026-0649, -0650, -0659 (`serde_json`): all three lockfiles already
+  resolve the patched 1.0.157.
+- Replace yanked releases in the lockfiles (`pin-project-lite`; `serde` and
+  `chacha20` in Studio).
 - The standalone server now fails closed when bound outside loopback without a
   non-empty `GENESIS_API_KEY`; this covers the container's default
   `0.0.0.0` bind. Gossip synchronization now uses operator-configured member

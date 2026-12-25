@@ -42,10 +42,15 @@ class SecurityAuditTests(unittest.TestCase):
         ]
         expected_exceptions = [
             "--ignore", "RUSTSEC-2025-0141",
+            "--ignore", "RUSTSEC-2026-0543",
+            "--ignore", "RUSTSEC-2026-0620",
         ]
         policy_file = run_security_audit.ROOT / ".github" / "security-advisory-exceptions.json"
         registry = json.loads(policy_file.read_text(encoding="utf-8"))
-        self.assertEqual(set(registry), {"RUSTSEC-2025-0141"})
+        self.assertEqual(
+            set(registry),
+            {"RUSTSEC-2025-0141", "RUSTSEC-2026-0543", "RUSTSEC-2026-0620"},
+        )
         commands = [entry.args[0] for entry in call.call_args_list]
         self.assertEqual(len(commands), len(expected_lockfiles))
         for command, lockfile in zip(commands, expected_lockfiles):
