@@ -1,10 +1,17 @@
-# GENESISDB ROADMAP (current milestone: Mobile SDK, v0.2.4)
+# GENESISDB ROADMAP (current milestone: Mobile SDK, v0.2.10)
 **Positioning:** Embedded analytics / agent-memory graph + vector engine —
 the only embedded database with graph + vector + bitemporal + CRDT + governance
 in a single binary. Nearest comparators: Kuzu, DuckDB+graph, LanceDB, LadybugDB.
 **Master Specification:** [MASTER-SPEC--GENESIS-DB.md](docs/MASTER-SPEC--GENESIS-DB.md)
 **Evidence:** [REPORT--2026-06-21-PERFORMANCE-AND-COMPETITIVE.md](docs/REPORT--2026-06-21-PERFORMANCE-AND-COMPETITIVE.md) (P14–P30, all 8 competitors measured)
 **Metrics:** [METRICS-REVIEW--2026-06-22-WEEKLY.md](docs/METRICS-REVIEW--2026-06-22-WEEKLY.md)
+
+## Production readiness (2026-12-25)
+
+The plan for taking the engine to a sellable embedded SDK and standalone server,
+ordered into release trains, is in the
+[production-readiness roadmap](docs/superpowers/specs/2026-12-25-production-readiness-roadmap.md).
+It is a draft awaiting owner approval.
 
 ## Current Status (evidence-backed 2026-06-22)
 - **Benchmark Credibility:** 8/8 named competitors measured (P15–P30). Vector vs
