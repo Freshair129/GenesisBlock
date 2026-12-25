@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- API key comparison is constant-time. An invalid `GENESIS_CORS_ORIGIN` now stops
+  the server at startup with an error instead of panicking.
 - RUSTSEC-2026-0459: upgrade `rusqlite` to 0.41 (`libsqlite3-sys` 0.39.1,
   bundled SQLite 3.54.1). The read-only SQL surface now fails the query if its
   sandbox limit, authorizer or deadline handler cannot be installed.

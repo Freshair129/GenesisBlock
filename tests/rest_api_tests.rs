@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderValue, Request, StatusCode};
 use axum::Router;
 use genesis_block_native::router::{build_router, AppState};
 use genesis_block_native::{
@@ -208,6 +208,54 @@ fn make_app_with_key(key: &str) -> (Router, TempDir) {
         query_admission: Arc::new(tokio::sync::Semaphore::new(8)),
     };
     (build_router(state), dir)
+}
+
+/// Send `GET /v1/version` with the given `Authorization` header, if any.
+async fn status_with_auth(app: &Router, header: Option<&str>) -> StatusCode {
+    let mut request = Request::builder().method("GET").uri("/v1/version");
+    if let Some(value) = header {
+        request = request.header("authorization", value);
+    }
+    let request = request.body(Body::empty()).unwrap();
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
+/// Same as `status_with_auth`, for header values that are not valid UTF-8.
+async fn status_with_auth_bytes(app: &Router, header: &[u8]) -> StatusCode {
+    let request = Request::builder()
+        .method("GET")
+        .uri("/v1/version")
+        .header("authorization", HeaderValue::from_bytes(header).unwrap())
+        .body(Body::empty())
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn api_key_guard_rejects_malformed_authorization() {
+    let (app, _dir) = make_app_with_key("correct-key");
+    for header in [
+        "Bearer ",             // empty token
+        "Bearer correct-ke",   // prefix of the key
+        "Bearer correct-key ", // trailing byte
+        "bearer correct-key",  // wrong scheme case
+        "correct-key",         // no scheme
+    ] {
+        assert_eq!(
+            status_with_auth(&app, Some(header)).await,
+            StatusCode::UNAUTHORIZED,
+            "{header:?}"
+        );
+    }
+    assert_eq!(
+        status_with_auth_bytes(&app, b"Bearer \xff\xfe").await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(status_with_auth(&app, None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        status_with_auth(&app, Some("Bearer correct-key")).await,
+        StatusCode::OK
+    );
 }
 
 /// Send a pre-built Request and return (status, parsed JSON body).

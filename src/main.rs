@@ -3,7 +3,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-use genesis_block_native::router::{build_router, AppState, DEFAULT_QUERY_ADMISSION};
+use genesis_block_native::router::{
+    build_router, validate_cors_origin, AppState, DEFAULT_QUERY_ADMISSION,
+};
 use genesis_block_native::{OpenOptions, Storage};
 
 #[tokio::main]
@@ -30,6 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .filter(|key| !key.trim().is_empty());
     require_api_key_for_non_loopback(host, api_key.as_deref())?;
+    require_valid_cors_origin(std::env::var_os("GENESIS_CORS_ORIGIN").as_deref())?;
 
     let storage = Storage::open(OpenOptions {
         path: data_dir,
@@ -94,6 +97,19 @@ fn require_api_key_for_non_loopback(
     Ok(())
 }
 
+fn require_valid_cors_origin(origin: Option<&std::ffi::OsStr>) -> std::io::Result<()> {
+    let Some(origin) = origin else {
+        return Ok(());
+    };
+    let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message);
+    // Checked here: a lossy conversion would yield U+FFFD, which `HeaderValue`
+    // accepts, and `cors_layer` cannot read a non-UTF-8 variable.
+    let origin = origin
+        .to_str()
+        .ok_or_else(|| invalid("GENESIS_CORS_ORIGIN is not valid UTF-8".to_string()))?;
+    validate_cors_origin(origin).map_err(invalid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::require_api_key_for_non_loopback;
@@ -105,6 +121,14 @@ mod tests {
             let host = address.parse::<IpAddr>().unwrap();
             assert!(require_api_key_for_non_loopback(host, None).is_ok());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_cors_origin_is_rejected() {
+        use std::os::unix::ffi::OsStrExt;
+        let origin = std::ffi::OsStr::from_bytes(b"\xff");
+        assert!(super::require_valid_cors_origin(Some(origin)).is_err());
     }
 
     #[test]
