@@ -28,6 +28,7 @@ Everything lives under the database path (`OpenOptions.path`):
 | `fvec_<name>.bin`               | Exact-f32 rerank sidecar (only for quantized rerank collections). |
 | `bqmean_<name>.bin`             | Binary-quantization centering vector (only when the collection has one). |
 | `sq8scale_<name>.bin`           | Calibrated SQ8 scale and bias (only when the collection is calibrated). |
+| `vector.bin`, `meta.bin`        | Legacy single-space vector files from before multi-collection; still read, no longer written. |
 | `identity.bin`                  | ed25519 swarm signing key. **Secret — back up securely.** |
 | `consensus-votes.jsonl`         | Durable anti-equivocation vote locks (only when consensus is used). Keep it with the database backup. |
 | `consensus-commits.jsonl`       | Prepared and completed consensus commit receipts (only when consensus is used). Keep it with the database backup. |
@@ -64,8 +65,10 @@ let info = storage.export_backup(BackupExportRequest { destination })?;
 and writes one bundle file at a single stable frontier. It returns a
 `BackupBundleInfo` that includes the bundle's `sha256`. It needs a writable
 handle, and `destination` must not exist yet and must be outside the database
-directory. Because it takes a checkpoint, under the default `frontier_only`
-retention it also folds the journal.
+directory; give it as an absolute path, because a bare file name fails. Its
+checkpoint can fold the journal (always under the default `frontier_only`,
+under `budget:<bytes>` once over budget), which discards transaction-time
+history.
 
 The bundle contains `identity.bin`. Protect it like a private key.
 
@@ -74,9 +77,11 @@ The bundle contains `identity.bin`. Protect it like a private key.
 > (`BACKUP_AUTH_REQUIRED`). `export_backup` does not apply this limit, so a
 > successful export does not prove that the bundle can be restored. Test-restore
 > each bundle, and for a database beyond these limits use the directory copy
-> below.
+> below. `open_with_membership` applies the same limit
+> (`RECOVERY_AUTH_REQUIRED`), so the copy does not get a multi-member database
+> past it.
 
-### REST server: stop and copy the directory
+### REST server, Node addon, C ABI: stop and copy the directory
 
 The REST server has **no backup route yet** (planned in release train R3; see
 the [production-readiness roadmap](superpowers/specs/2026-12-25-production-readiness-roadmap.md)).
@@ -104,22 +109,28 @@ let info = Storage::restore_backup(BackupRestoreRequest {
 - Take `expected_sha256` from a trusted channel: the value you recorded at
   export, stored apart from the bundle. Do not compute it from the bundle you
   are about to restore, because that only proves the file matches itself.
-- `target_root` must not exist; its parent directory must. The engine verifies
-  the bundle in a staging directory and renames it to `target_root` only after
-  verification succeeds.
+- `target_root` must be an absolute path that does not exist yet, in a
+  directory that does. The engine verifies the bundle in a staging directory
+  and renames it to `target_root` only after verification succeeds.
 - If the bundle contains events signed by other cluster members, use
   `restore_backup_with_membership` with your operator-pinned peer roster.
 - The size limit above applies.
 
-Then open the database at `target_root`.
+Then open the database at `target_root`. If you restored with
+`restore_backup_with_membership`, open it with `Storage::open_with_membership`
+and the same roster (the bundle does not contain it); `Storage::open`, and
+therefore the REST server, cannot supply one.
 
 ### From a directory copy
 
 1. Stop the server.
 2. Put the full copy at the database path, or at a new path. Do not copy over an
    existing database directory: leftover journal segments would be read too.
-3. Start the server. On open, the engine loads the snapshot, replays the newer
-   journal frames, and rebuilds every collection's HNSW index
+   Rename the old directory aside and keep it until the restored database is
+   verified, because it holds later writes and `identity.bin`.
+3. Start the server (a database with other members' events needs
+   `open_with_membership` and its roster, as above). On open, the engine loads
+   the snapshot, replays the newer journal frames, and rebuilds every collection's HNSW index
    (`rehydrate_hnsw_index`). First open after a large restore may take time
    while indexes rebuild — vectors are searchable once rehydrate completes.
 
@@ -162,7 +173,8 @@ This engine is append-mostly and bitemporal — prefer rolling *forward*:
   rarely need a file-level rollback for a data mistake.
 - **Bad deploy / corruption:** stop the server, restore the last good directory
   backup (see Restore), start. The database returns to the state at the time of
-  that backup; later writes are not in it.
+  that backup; later writes are not in it, so rename the old directory aside and
+  keep it until the restore is verified.
 
 ## Rollback / alert triggers
 
