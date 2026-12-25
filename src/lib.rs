@@ -15439,17 +15439,53 @@ impl Storage {
         }
     }
 
+    /// The bytes SQLite allows inside a name (`IdChar` in its tokenizer).
+    fn sql_is_id_byte(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80
+    }
+
+    /// The end of the `$`, `@`, `:` or `#` variable starting at `start`, as
+    /// SQLite reads it. A name may contain `::`, and may end in a `(...)`
+    /// suffix that runs to the first `)` or whitespace. Quotes, brackets,
+    /// comment openers and `;` inside that suffix are part of the variable.
+    fn sql_variable_end(bytes: &[u8], start: usize) -> usize {
+        let mut i = start + 1;
+        let mut named = false;
+        while i < bytes.len() {
+            if Self::sql_is_id_byte(bytes[i]) {
+                named = true;
+                i += 1;
+            } else if bytes[i] == b'(' && named {
+                i += 1;
+                // 0x09..=0x0d and space are SQLite's whitespace, NUL its end.
+                while i < bytes.len() && !matches!(bytes[i], 0 | b' ' | b'\t'..=b'\r') {
+                    if bytes[i] == b')' {
+                        return i + 1;
+                    }
+                    i += 1;
+                }
+                return i;
+            } else if bytes[i..].starts_with(b"::") {
+                i += 2;
+            } else {
+                break;
+            }
+        }
+        i
+    }
+
     /// The offset of the first `;` that ends a statement, or `None` when the
     /// input holds a single one. String literals, quoted identifiers (`"`,
-    /// backtick and `[...]`) and both comment forms are skipped, so a `;` inside
-    /// them does not count.
+    /// backtick and `[...]`), both comment forms and variable tokens are
+    /// skipped, so a `;` inside them does not count. Names are consumed whole,
+    /// because a `$` inside one does not start a variable.
     ///
-    /// This is a scanner, not a parser, and its failure modes are bounded in one
-    /// direction: seeing a terminator that is not there rejects a legitimate
-    /// query, which the caller is told about, while missing one lands back on
-    /// SQLite's own behaviour of compiling the first statement and ignoring the
-    /// rest - already safe, since layers 1 and 2 stop the ignored text from ever
-    /// executing. It cannot widen what runs.
+    /// This is a scanner, not a parser, but wherever SQLite accepts the input
+    /// it must split it into the same regions SQLite's tokenizer
+    /// (`sqlite3GetToken`) does. Seeing a terminator that is not there only
+    /// rejects a legitimate query. Missing one is NOT harmless: rusqlite's
+    /// `prepare` recurses once for every statement after the first, so a long
+    /// tail overflows the stack and aborts the process.
     fn sql_first_terminator(bytes: &[u8]) -> Option<usize> {
         let mut i = 0;
         while i < bytes.len() {
@@ -15490,6 +15526,29 @@ impl Storage {
                     i += 1;
                 }
                 b';' => return Some(i),
+                b'$' | b'@' | b':' | b'#' => {
+                    i = Self::sql_variable_end(bytes, i);
+                    continue;
+                }
+                // `?NNN` takes digits only, so `?1$x` is two variables.
+                b'?' => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    continue;
+                }
+                // A byte-order mark between tokens is whitespace to SQLite.
+                0xEF if bytes[i..].starts_with(b"\xEF\xBB\xBF") => {
+                    i += 3;
+                    continue;
+                }
+                byte if Self::sql_is_id_byte(byte) => {
+                    while i < bytes.len() && Self::sql_is_id_byte(bytes[i]) {
+                        i += 1;
+                    }
+                    continue;
+                }
                 _ => {}
             }
             i += 1;
