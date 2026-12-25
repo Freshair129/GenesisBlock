@@ -5,8 +5,8 @@ status: draft
 # GenesisBlockDB Production-Readiness Roadmap
 
 **Date:** 2026-12-25 · **Baseline:** `main` at `3565ee0`, engine `0.2.10` ·
-**Status:** proposed, awaiting owner approval. Nothing here is authorized for
-implementation until the owner approves the release train it belongs to.
+**Status:** train R1 approved and implemented on its branch, not yet merged or
+released. R2 to R5 are proposed; each needs the owner's approval before work.
 
 ## Intent
 

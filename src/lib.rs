@@ -5413,7 +5413,7 @@ impl VectorCollection {
             let len = m.vector_dim as usize;
             if start + len <= arena.len() {
                 let id = m.arena_id as usize;
-                // insert copies its input before returning (hnsw_rs 0.3.4).
+                // insert copies its input before returning (hnsw_rs 0.3.5).
                 // Borrow only while the arena guard is held; no shared lifetime.
                 match (&index, &*arena) {
                     (VecIndex::F32(h), ArenaStore::F32(data)) => {
@@ -15584,12 +15584,12 @@ impl Storage {
     /// Every bound value goes through `json_to_sql`; SQL text is never built
     /// by concatenating caller input.
     ///
-    /// Two rejections exist for a different reason than safety. SQLite compiles
-    /// only the FIRST statement of the input and silently drops the rest, and
-    /// two result columns sharing a name collapse into one JSON key. Both were
-    /// measured, not assumed, and both answer `Ok` to a question that was only
-    /// partly asked - the same class of wrong-answer-that-looks-right as a
-    /// silently truncated result set. See `sql_first_terminator`.
+    /// Two more rejections run before any row is returned. Several statements
+    /// are refused: SQLite compiles only the first one, and rusqlite 0.41
+    /// recurses over the rest, so a long tail would overflow the stack (see
+    /// `sql_first_terminator`). Two result columns sharing a name are refused
+    /// because they collapse into one JSON key and answer `Ok` with a wrong
+    /// value.
     pub fn query_sql(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Value>> {
         let _read_guard = self.commit_lock.lock();
         self.ensure_readable()?;

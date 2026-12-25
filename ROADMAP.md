@@ -11,7 +11,7 @@ in a single binary. Nearest comparators: Kuzu, DuckDB+graph, LanceDB, LadybugDB.
 The plan for taking the engine to a sellable embedded SDK and standalone server,
 ordered into release trains, is in the
 [production-readiness roadmap](docs/superpowers/specs/2026-12-25-production-readiness-roadmap.md).
-It is a draft awaiting owner approval.
+Train R1 is approved; later trains await owner approval.
 
 ## Current Status (evidence-backed 2026-06-22)
 - **Benchmark Credibility:** 8/8 named competitors measured (P15–P30). Vector vs

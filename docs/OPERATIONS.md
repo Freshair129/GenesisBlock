@@ -72,12 +72,25 @@ history.
 
 The bundle contains `identity.bin`. Protect it like a private key.
 
+> **Known limitations in this version.** `export_backup` and `save_state` fail
+> in the cases below. The journal stays intact and the database still opens, but
+> no snapshot or bundle is written, so check their result.
+>
+> - `SYNC_AUTH_REQUIRED` under the default retention, when stored embeddings
+>   carry full floating-point precision, as normalized vectors from a model do.
+>   Eight nodes are enough. Under `full` the export succeeds, but
+>   `restore_backup` then rejects the bundle with `BACKUP_AUTH_REQUIRED`.
+> - `COMPACTION_PROOF_TOO_LARGE` under the default retention, for example after
+>   one bulk insert of 10,000 nodes.
+> - `JOURNAL_AUTH_PREFLIGHT_LIMIT` when a checkpoint has to fold more than
+>   100,000 events or 64 MiB of event payload.
+>
 > **Restore size limit.** `restore_backup` rejects a bundle whose journal holds
-> more than 100,000 events or more than 64 MiB of event payload
-> (`BACKUP_AUTH_REQUIRED`). `export_backup` does not apply this limit, so a
-> successful export does not prove that the bundle can be restored. Test-restore
-> each bundle, and for a database beyond these limits use the directory copy
-> below. `open_with_membership` applies the same limit
+> more than 100,000 events or more than 64 MiB of event payload. A checkpoint
+> that does not fold (`full` retention) does not check this at export.
+>
+> Test-restore every bundle. If export or the test restore fails, use the
+> directory copy below. `open_with_membership` applies the same size limit
 > (`RECOVERY_AUTH_REQUIRED`), so the copy does not get a multi-member database
 > past it.
 

@@ -256,10 +256,10 @@ fn build_and_measure_recall(run: usize) -> (f64, Vec<usize>, usize, Storage) {
     // kept drifting below its bound (0.80 -> lowered to 0.75 in #78, then
     // observed at 0.720 anyway): the data made a high score impossible to hold.
     //
-    // hnsw_rs 0.3.4 seeds its StdRng with `StdRng::from_os_rng()` internally
-    // and exposes no seeding API, so the index cannot be made deterministic
-    // from here. Fixing the DATA is the available fix: well-separated points
-    // give an unambiguous top-10, which a working ANN index recovers reliably.
+    // hnsw_rs exposes no seeding API (0.3.4 seeded from the OS; 0.3.5 uses a
+    // fixed seed), so this test does not rely on its layer assignment. The fix
+    // is in the DATA: well-separated points give an unambiguous top-10, which a
+    // working ANN index recovers reliably.
     //
     // splitmix64 keeps the corpus fixed across runs and machines without
     // pulling `rand` into the test or depending on its version-to-version
