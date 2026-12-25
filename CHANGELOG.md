@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Vector search could not reach about 1.5% of stored vectors in collections
+  above 4,096 vectors (`hnsw_rs` 0.3.4 reverse-link defect). Requires `hnsw_rs`
+  0.3.5. Indexes are rebuilt on open, so existing databases are repaired by
+  restarting on this version.
 - Replay folded relational schema bases and idempotency markers without weakening
   live schema version checks.
 - Map `/v1/insight/gaps` access-policy failures to the same HTTP 401
