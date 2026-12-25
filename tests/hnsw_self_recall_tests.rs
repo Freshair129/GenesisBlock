@@ -21,12 +21,16 @@ fn fresh(name: &str) -> String {
 }
 
 fn open_dim(path: &str, dim: u32) -> Storage {
+    open_retaining(path, dim, None)
+}
+
+fn open_retaining(path: &str, dim: u32, retention: Option<&str>) -> Storage {
     Storage::open(OpenOptions {
         path: path.to_string(),
         page_cache_mb: Some(32),
         read_only: Some(false),
         vector_dim: Some(dim),
-        retention: None,
+        retention: retention.map(str::to_string),
     })
     .unwrap()
 }
@@ -82,8 +86,7 @@ fn build_sequential(name: &str, count: usize) -> (Storage, Vec<Vec<f64>>) {
     (s, vectors)
 }
 
-fn build_bulk_at(path: &str, count: usize) -> (Storage, Vec<Vec<f64>>) {
-    let s = open_dim(path, DIM);
+fn build_bulk_into(s: Storage, count: usize) -> (Storage, Vec<Vec<f64>>) {
     let vectors = clustered_vectors(count);
     s.bulk_add_nodes(
         vectors
@@ -97,7 +100,7 @@ fn build_bulk_at(path: &str, count: usize) -> (Storage, Vec<Vec<f64>>) {
 }
 
 fn build_bulk(name: &str, count: usize) -> (Storage, Vec<Vec<f64>>) {
-    build_bulk_at(&fresh(name), count)
+    build_bulk_into(open_dim(&fresh(name), DIM), count)
 }
 
 /// Stored vectors that are not their own nearest neighbour.
@@ -152,17 +155,28 @@ fn self_recall_bulk_insert() {
 #[test]
 fn self_recall_survives_reopen() {
     let path = fresh("self_recall_reopen");
+    // "full" retention: a checkpoint writes the snapshot without folding the
+    // journal. The default profile folds first, which fails at this size with
+    // COMPACTION_PROOF_TOO_LARGE and leaves no snapshot to reopen from.
     let vectors = {
-        let (s, vectors) = build_bulk_at(&path, 10_000);
+        let s = open_retaining(&path, DIM, Some("full"));
+        let (s, vectors) = build_bulk_into(s, 10_000);
         s.flush_index();
-        // Closed by drop, not an explicit `save_state().unwrap()`: at this size
-        // the journal fold currently fails with COMPACTION_PROOF_TOO_LARGE (and
-        // on full-precision embeddings with SYNC_AUTH_REQUIRED). Both are
-        // unrelated to the HNSW graph, which is never persisted and is rebuilt
-        // on open either way.
+        s.save_state().unwrap();
         vectors
     };
-    let s = open_dim(&path, DIM);
+    // The reopen must load the vectors from the snapshot, not only replay the
+    // WAL. Opening a new store already writes an empty snapshot, so check that
+    // the arena file holds all 10,000 f32 vectors, not merely that it exists.
+    assert!(Path::new(&path).join("state.json").exists());
+    let arena = fs::metadata(Path::new(&path).join("vec_default.bin"))
+        .unwrap()
+        .len();
+    assert!(
+        arena >= 10_000 * u64::from(DIM) * 4,
+        "snapshot arena holds only {arena} bytes"
+    );
+    let s = open_retaining(&path, DIM, Some("full"));
     s.flush_index();
     assert_reachable(&s, &vectors, "reopen");
 }
