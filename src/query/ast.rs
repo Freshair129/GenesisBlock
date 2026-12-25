@@ -216,6 +216,14 @@ impl TryFrom<&str> for HqlCommand {
     type Error = String;
 
     fn try_from(query: &str) -> Result<Self, Self::Error> {
+        query.parse()
+    }
+}
+
+impl std::str::FromStr for HqlCommand {
+    type Err = String;
+
+    fn from_str(query: &str) -> Result<Self, Self::Err> {
         let pairs =
             HqlParser::parse(Rule::query, query).map_err(|e| format!("HQL Parse Error: {}", e))?;
 
