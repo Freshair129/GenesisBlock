@@ -30,6 +30,14 @@ plan a database migration before reaching it. Keep both ledgers with `identity.b
 and the WAL because they preserve anti-equivocation and commit idempotency across
 restarts.
 
+## Keyless server and the `Host` header
+
+Without `GENESIS_API_KEY` the server answers only when `Host` (and the URI
+authority) names `localhost` or a loopback address, with or without a port.
+Anything else gets 403, `/metrics` included. If you reach a loopback server
+through another name (a reverse proxy, a hosts-file alias, a tunnel), set
+`GENESIS_API_KEY`.
+
 ## Journal growth and retention
 
 Since v0.2.11, schema 6 databases use the `full` retention profile when no

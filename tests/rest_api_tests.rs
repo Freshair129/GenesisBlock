@@ -2112,3 +2112,111 @@ async fn test_all_v1_routes_are_wired() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Host check on a keyless server (DNS rebinding)
+// ---------------------------------------------------------------------------
+
+async fn status_for_host(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    host: Option<&str>,
+    key: Option<&str>,
+) -> StatusCode {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    if let Some(host) = host {
+        request = request.header("host", host);
+    }
+    if let Some(key) = key {
+        request = request.header("authorization", format!("Bearer {key}"));
+    }
+    let body = if method == "POST" {
+        Body::from(json!({"id": "host-check", "labels": []}).to_string())
+    } else {
+        Body::empty()
+    };
+    app.clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn keyless_server_refuses_a_foreign_host() {
+    let (app, _dir, storage) = make_app_with_storage();
+    let frontier_before = storage.read().stable_frontier();
+    for host in [
+        "attacker.example",
+        "attacker.example:3000",
+        "127.0.0.1.attacker.example",
+        "localhost.attacker.example:3000",
+        "[::2]:3000",
+        "127.0.0.1:abc",
+        "[::1]attacker.example",
+        "",
+    ] {
+        for (method, uri) in [
+            ("GET", "/v1/status"),
+            ("POST", "/v1/node/add"),
+            ("GET", "/metrics"),
+        ] {
+            assert_eq!(
+                status_for_host(&app, method, uri, Some(host), None).await,
+                StatusCode::FORBIDDEN,
+                "{method} {uri} with Host {host:?}"
+            );
+        }
+    }
+    // A foreign name in the URI authority (HTTP/2) is refused too.
+    assert_eq!(
+        status_for_host(&app, "GET", "http://attacker.example/v1/status", None, None).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(storage.read().stable_frontier(), frontier_before);
+}
+
+#[tokio::test]
+async fn keyless_server_accepts_loopback_hosts() {
+    let (app, _dir) = make_app();
+    for host in [
+        None,
+        Some("localhost"),
+        Some("LOCALHOST:3000"),
+        Some("127.0.0.1"),
+        Some("127.0.0.1:3000"),
+        Some("127.0.0.2:3000"),
+        Some("[::1]"),
+        Some("[::1]:3000"),
+    ] {
+        assert_eq!(
+            status_for_host(&app, "GET", "/v1/status", host, None).await,
+            StatusCode::OK,
+            "Host {host:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn server_with_a_key_accepts_any_host() {
+    let (app, _dir) = make_app_with_key("secret");
+    assert_eq!(
+        status_for_host(
+            &app,
+            "GET",
+            "/v1/status",
+            Some("db.internal"),
+            Some("secret")
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status_for_host(&app, "GET", "/v1/status", Some("db.internal"), None).await,
+        StatusCode::UNAUTHORIZED
+    );
+}

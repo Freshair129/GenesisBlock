@@ -210,7 +210,7 @@ export interface HybridSearchInput {
    * engine-global value (`set_index_params`). Higher = better recall, higher
    * latency. Lets a single index serve both high-recall and low-latency
    * callers (the global value can't satisfy both as N grows — see the
-   * Recall@500k frontier).
+   * Recall@500k frontier). Values above 65,536 are treated as 65,536.
    */
   efSearch?: number
   /**

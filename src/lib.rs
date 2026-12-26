@@ -490,7 +490,7 @@ pub struct HybridSearchInput {
     /// engine-global value (`set_index_params`). Higher = better recall, higher
     /// latency. Lets a single index serve both high-recall and low-latency
     /// callers (the global value can't satisfy both as N grows — see the
-    /// Recall@500k frontier).
+    /// Recall@500k frontier). Values above 65,536 are treated as 65,536.
     pub ef_search: Option<u32>,
     /// Per-query rerank over-fetch multiplier. When `None`, falls back to the
     /// `RERANK_OVERFETCH` default. Only affects collections that carry a rerank
@@ -3429,6 +3429,10 @@ fn bq_unpack(words: &[u64], dim: usize) -> Vec<f32> {
 /// candidates from the HNSW, then re-score them exactly and keep the best `k*2`.
 /// Bigger = better recall, more f32 distance work. BQ (1 bit/dim) benefits most.
 const RERANK_OVERFETCH: usize = 8;
+
+/// Upper bound for the HNSW search width. `hnsw_rs` allocates two heaps of this
+/// size before it searches, and a failed allocation aborts the process.
+const MAX_EF_SEARCH: usize = 65_536;
 
 /// Slot-count ceiling for the exact-scan recall floor in `hybrid_search`: when
 /// the HNSW returns fewer candidates than the collection holds and the
@@ -23015,7 +23019,10 @@ impl Storage {
             .ef_search
             .map(|e| e as usize)
             .or_else(|| coll.ef_search.map(|e| e as usize))
-            .unwrap_or_else(|| self.ef_search.load(Ordering::Relaxed));
+            .unwrap_or_else(|| self.ef_search.load(Ordering::Relaxed))
+            // Clamped, not rejected: a collection that already stores a huge
+            // default keeps working.
+            .min(MAX_EF_SEARCH);
         // Over-fetch more quantized candidates when a rerank sidecar is present, so
         // the exact re-score has a wider pool to recover recall from. The
         // multiplier is a per-query override → `RERANK_OVERFETCH` default; it only

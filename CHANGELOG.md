@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **A keyless server answered any `Host` name (DNS rebinding).** Without
+  `GENESIS_API_KEY` the server now returns 403 unless `Host` is `localhost` or a
+  loopback address. **Behaviour change:** a keyless server behind a reverse
+  proxy that forwards a public host name must now set `GENESIS_API_KEY`.
+- **A large `ef_search` aborted the process**, and a large collection default did
+  so on every search. Values above 65,536 are now treated as 65,536; affected
+  collections work again without migration.
 - Updated `rusqlite` to 0.41 (bundled SQLite 3.54, RUSTSEC-2026-0459),
   `ed25519-dalek` to 3 (`curve25519-dalek` 5.1.0, RUSTSEC-2026-0620) and
   `serde_json` to 1.0.157 (RUSTSEC-2026-0649, 0650, 0659).
