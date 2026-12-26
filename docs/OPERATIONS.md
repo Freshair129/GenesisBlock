@@ -76,10 +76,6 @@ The bundle contains `identity.bin`. Protect it like a private key.
 > in the cases below. The journal stays intact and the database still opens, but
 > no snapshot or bundle is written, so check their result.
 >
-> - `SYNC_AUTH_REQUIRED` under the default retention, when stored embeddings
->   carry full floating-point precision, as normalized vectors from a model do.
->   Eight nodes are enough. Under `full` the export succeeds, but
->   `restore_backup` then rejects the bundle with `BACKUP_AUTH_REQUIRED`.
 > - `COMPACTION_PROOF_TOO_LARGE` under the default retention, for example after
 >   one bulk insert of 10,000 nodes.
 > - `JOURNAL_AUTH_PREFLIGHT_LIMIT` when a checkpoint has to fold more than

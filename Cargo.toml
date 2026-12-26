@@ -57,7 +57,8 @@ android-jni = ["dep:jni"]
 napi = { version = "2.16", default-features = false, features = ["napi8", "async", "serde-json"], optional = true }
 napi-derive = { version = "2.16", optional = true }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# Signatures cover the serialized event: floats must parse back exactly.
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.0", features = ["v4", "serde"] }
 tokio = { version = "1", features = ["full"] }
