@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.11] - unreleased
+
+### Changed
+
+- Hourly maintenance (Node.js addon) now only removes nodes whose TTL has
+  expired. It no longer builds the meta-graph, so `getMetaHistory` returns only
+  the results of explicit builds, at most 24 entries per cluster. To remove a
+  node that has no edges, set a TTL or retract it.
+
+### Fixed
+
+- **Hourly maintenance deleted data.** Every non-MASTER node without an edge was
+  retracted after one hour of uptime. Nodes already removed this way are not
+  restored by upgrading.
+- **Crafted `query_sql` text could abort the process.** The one-statement check
+  missed a `;` after a variable such as `$x(')`, and a long statement tail then
+  overflowed the stack.
+- **Acknowledged data could be lost.** In v0.2.10 one commit larger than 64 MiB
+  (for example about 730 vectors of 1,536 dimensions in one `bulk_add_nodes`
+  call) returned success and was later discarded. Bulk calls now split, and
+  atomic calls return `JOURNAL_FRAME_TOO_LARGE`. A batch that was already lost
+  cannot be recovered from the database and must be loaded again.
+- Checkpoints of real-valued data failed with `SYNC_AUTH_REQUIRED` because JSON
+  floats were not parsed exactly.
+- Databases could become unopenable (`corrupt segment`) after a checkpoint wrote
+  a segment above the reader limit. The writer now stays within 128 MiB, and
+  64-bit desktop and server builds read existing segments up to 2 GiB.
+- A damaged tail of the active journal (for example zero bytes after a power
+  loss) made the database unopenable, and a damaged length field could silently
+  discard later frames. A zero-filled tail or an unfinished last frame is now
+  copied aside and truncated; a damaged length with a valid frame after it is
+  refused. Other damaged frames are refused as before.
+- Some stored vectors could be unreachable by search (`hnsw_rs` 0.3.5).
+- Workaround for v0.2.10 until you upgrade: set `GENESIS_RETENTION=full` and
+  keep each batch small (500 vectors of 1,536 dimensions or fewer).
+
+### Security
+
+- **A keyless server answered any `Host` name (DNS rebinding).** Without
+  `GENESIS_API_KEY` the server now returns 403 unless `Host` is `localhost` or a
+  loopback address. **Behaviour change:** a keyless server behind a reverse
+  proxy that forwards a public host name must now set `GENESIS_API_KEY`.
+- **A large `ef_search` aborted the process**, and a large collection default did
+  so on every search. Values above 65,536 are now treated as 65,536; affected
+  collections work again without migration.
+- Updated `rusqlite` to 0.41 (bundled SQLite 3.54, RUSTSEC-2026-0459),
+  `ed25519-dalek` to 3 (`curve25519-dalek` 5.1.0, RUSTSEC-2026-0620) and
+  `serde_json` to 1.0.157 (RUSTSEC-2026-0649, 0650, 0659).
+
+### Changed
+
+- The minimum Rust version is now 1.89 (was 1.88).
+- Schema 6 databases now default to the `full` retention profile. History is
+  kept and the journal grows; set `GENESIS_RETENTION=frontier_only` to restore
+  folding at every checkpoint.
+
+## [0.2.10] - 2026-10-17
+
 ### Security
 
 - The standalone server now fails closed when bound outside loopback without a

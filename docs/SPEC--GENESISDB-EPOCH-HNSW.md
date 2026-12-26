@@ -133,7 +133,7 @@ now aligned with the journal's own horizon instead of racing ahead of it. Under
   new structure is derived and rebuildable (WAL stays the durability authority).
 - **I-epoch-2:** I6 horizon honesty — no surface answers beyond the horizon; fold remains
   the single destruction boundary for both journal history and (now) vector history.
-- **I-epoch-3:** default-profile cost neutrality (C4) — verified by A/B bench.
+- **I-epoch-3:** `frontier_only` cost neutrality (C4) — verified by A/B bench. Since v0.2.11 `full` is the default on schema 6, so this needs an explicit `frontier_only`.
 - **I-epoch-4:** current-view read paths (`neighbors`, `hybrid_search` without
   `tx_as_of`) keep their exact semantics and perf envelope.
 - **I-epoch-5:** never codify a gap as expected behavior — the RED test flips by fixing

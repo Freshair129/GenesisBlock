@@ -1614,12 +1614,15 @@ pub fn build_router(state: AppState) -> Router {
     // other's middleware stack. Scrapers can hit `/metrics` unauthenticated —
     // matches Qdrant's default (its `/metrics` carries no row data, only
     // operational counts, so this is not a data-exposure regression).
+    let keyless = state.api_key.is_none();
     let metrics_router = Router::new()
         .route("/metrics", get(metrics_handler))
         .with_state(state);
 
     guarded
         .merge(metrics_router)
+        // Covers `/metrics` as well as `/v1/*`.
+        .layer(middleware::from_fn_with_state(keyless, loopback_host_guard))
         // 64 MB hard cap on all request bodies; bulk endpoints stay well under.
         .layer(RequestBodyLimitLayer::new(64 * 1024 * 1024))
 }
@@ -1649,6 +1652,64 @@ async fn api_key_guard(
         }
     }
     next.run(req).await
+}
+
+/// Without an API key, serve only requests that name a loopback host.
+///
+/// A keyless server listens on loopback, but a web page can rebind its own
+/// domain name to 127.0.0.1. Its requests are then same-origin, so CORS does not
+/// stop them; they still carry the foreign name in `Host`. A request that names
+/// no host is served, because browsers always send one.
+async fn loopback_host_guard(
+    State(keyless): State<bool>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if keyless {
+        let authority = req.uri().authority().map(|a| a.as_str());
+        let headers = req
+            .headers()
+            .get_all(header::HOST)
+            .iter()
+            .map(|value| value.to_str().unwrap_or(""));
+        if !authority.into_iter().chain(headers).all(is_loopback_host) {
+            return rest_error_response(
+                StatusCode::FORBIDDEN,
+                RestErrorCategory::Authorization,
+                "Forbidden: without GENESIS_API_KEY the Host must be localhost or a loopback address",
+            );
+        }
+    }
+    next.run(req).await
+}
+
+/// `localhost` or a loopback IP address, with or without a port.
+fn is_loopback_host(value: &str) -> bool {
+    if value
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.ip().is_loopback())
+    {
+        return true;
+    }
+    let (name, port) = match value.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((name, "")) => (name, None),
+            Some((name, rest)) => match rest.strip_prefix(':') {
+                Some(port) => (name, Some(port)),
+                None => return false,
+            },
+            None => return false,
+        },
+        None => match value.split_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (value, None),
+        },
+    };
+    port.is_none_or(|p| p.parse::<u16>().is_ok())
+        && (name.eq_ignore_ascii_case("localhost")
+            || name
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback()))
 }
 
 /// Build a CORS layer.

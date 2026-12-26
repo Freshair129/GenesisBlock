@@ -105,3 +105,6 @@ rn-host/
 # CI snapshot of the committed napi artifacts, taken before `napi build`
 # overwrites them so scripts/check-dts-freshness.mjs can compare the two.
 /.dts-committed/
+
+# Upgrade-test databases written by released engines (synthetic data).
+!tests/fixtures/upgrade/**

@@ -486,3 +486,82 @@ fn input_with_no_statement_says_so() {
         );
     }
 }
+
+// 12. rusqlite 0.41 `prepare` recurses once per trailing statement, so a
+//     terminator the pre-check misses is a process abort, not a dropped tail.
+//     SQLite reads `$x(')` as ONE variable token; a scanner that sees the `'`
+//     as opening a string never reaches the `;` after it.
+#[test]
+fn a_quote_inside_a_variable_suffix_cannot_hide_a_statement_flood() {
+    let storage = seeded(&fresh("rosql_variable_flood"));
+
+    let flood = format!("SELECT $x('); {}", "SELECT 1;".repeat(50_000));
+    let reason = storage
+        .query_sql(&flood, vec![])
+        .expect_err("a statement flood must be refused")
+        .to_string();
+    assert!(
+        reason.contains("one statement per call"),
+        "refused for the wrong reason: {reason}"
+    );
+    assert_eq!(item_count(&storage), 3);
+}
+
+// 13. The same disagreement in every variable prefix and with every byte that
+//     would start a skipped region. Each one is a single token to SQLite, so
+//     the `;` after it ends the statement.
+#[test]
+fn variable_tokens_are_read_the_way_sqlite_reads_them() {
+    let storage = seeded(&fresh("rosql_variable_tokens"));
+
+    for variable in [
+        "$x(')",
+        "@x(\")",
+        ":x([)",
+        "#x(`)",
+        "$x(/*)",
+        "$x(--)",
+        "$a::b(')",
+        "$::a(')",
+        // A byte-order mark is whitespace to SQLite, not part of a name.
+        "\u{feff}$x(')",
+    ] {
+        let statement = format!("SELECT {variable}; SELECT 2");
+        let reason = storage
+            .query_sql(&statement, vec![])
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| panic!("a second statement must be refused: {statement:?}"));
+        assert!(
+            reason.contains("one statement per call"),
+            "refused for the wrong reason: [{statement:?}] -> {reason}"
+        );
+    }
+
+    // And the other direction: ordinary parameters still bind, a `;` inside a
+    // variable suffix is part of the variable, and `$` inside an identifier
+    // does not start one.
+    for statement in [
+        "SELECT ?1 AS c",
+        "SELECT ? AS c",
+        "SELECT :name AS c",
+        "SELECT @name AS c",
+        "SELECT $name AS c",
+        "SELECT #name AS c",
+        "SELECT $ns::name AS c",
+        "SELECT $x(;) AS c",
+        "SELECT $x(') AS c;",
+        "SELECT $name AS c WHERE 'a;b' <> ';'",
+        "SELECT ?1 AS c; -- done",
+    ] {
+        let rows = storage
+            .query_sql(statement, vec![json!(7)])
+            .unwrap_or_else(|e| panic!("must be accepted: [{statement}] -> {e}"));
+        assert_eq!(rows[0]["c"], json!(7), "value mangled: {statement}");
+    }
+    let rows = storage
+        .query_sql("SELECT 1 AS a$x, ';' AS c", vec![])
+        .unwrap();
+    assert_eq!(rows[0]["a$x"], json!(1));
+    assert_eq!(rows[0]["c"], json!(";"));
+}

@@ -26,3 +26,5 @@ scripts/*.sh text eol=lf
 # artifact that a Docker image stage copies verbatim — one CRLF substitution
 # inside it and it stops loading, with nothing in the diff to show why.
 *.node binary
+# Database files written by older releases. Git must not touch their bytes.
+tests/fixtures/upgrade/** -text

@@ -40,7 +40,9 @@ Security-relevant areas of the engine:
   configured source endpoint. Votes and quorum use only roster members; vote
   signatures bind to the complete signed event under the proposal ID.
 - **REST surface** (`/v1/*`) — input validation, query handling, and
-  authentication boundaries.
+  authentication boundaries. Without `GENESIS_API_KEY` the server accepts only
+  requests whose `Host` is `localhost` or a loopback address, which blocks DNS
+  rebinding. This is not authentication: any local process can still call it.
 - **Deserialization** — WAL replay and snapshot (`state.json`, `*.bin`) loading.
 
 ## Dependency Hygiene

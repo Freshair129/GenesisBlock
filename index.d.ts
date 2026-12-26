@@ -10,12 +10,13 @@ export interface OpenOptions {
   vectorDim?: number
   /**
    * WP-1.3 retention profile (ADR--GENESISDB-JOURNAL-HISTORY D3):
-   * `"frontier_only"` (default — fold at every checkpoint, forfeits
-   * tx-time history), `"full"` (never fold at checkpoints; history
-   * accumulates as sealed segments), or `"budget:<bytes>"` (fold only when
+   * `"full"` (never fold at checkpoints; history accumulates as sealed
+   * segments), `"frontier_only"` (fold at every checkpoint, forfeits
+   * tx-time history), or `"budget:<bytes>"` (fold only when
    * sealed history exceeds the byte budget — retains up to that much
    * tx-time history between folds). Unrecognized values fail `open`
-   * loudly. `#[serde(default)]` keeps FFI/JNI wire compat.
+   * loudly. Unset means `"full"` on schema 6 storage and `"frontier_only"`
+   * on older storage. `#[serde(default)]` keeps FFI/JNI wire compat.
    */
   retention?: string
 }
@@ -209,7 +210,7 @@ export interface HybridSearchInput {
    * engine-global value (`set_index_params`). Higher = better recall, higher
    * latency. Lets a single index serve both high-recall and low-latency
    * callers (the global value can't satisfy both as N grows — see the
-   * Recall@500k frontier).
+   * Recall@500k frontier). Values above 65,536 are treated as 65,536.
    */
   efSearch?: number
   /**

@@ -19,7 +19,7 @@ The **Self-Optimizing Substrate** is the autonomic nervous system of GenesisBloc
 - **Logic:** If `member_count` in a `META_CLUSTER` exceeds a threshold, trigger a localized index re-build with higher `ef_construction` for that specific shingle.
 
 ### FR3: Knowledge Pruning (Entropy Control)
-- **Requirement:** Remove "Dead-End" edges or orphaned nodes that don't contribute to any `MASTER` tier reasoning.
+- **Requirement:** Remove nodes whose TTL has expired. The absence of edges is not a reason to remove a node (v0.2.11; see `.brain/rca/RCA--MAINTENANCE-PRUNES-EDGELESS-NODES.md`).
 - **Goal:** Maintain high signal-to-noise ratio in the context window.
 
 ## 3. Performance Requirements
@@ -52,7 +52,7 @@ pub enum OptimizationTask {
 
 ## 4. Implementation Plan
 - **Step 1:** Implement the `AutonomicLoop` thread in `src/lib.rs`.
-- **Step 2:** Implement the `prune_orphaned_nodes()` method.
+- **Step 2:** Implement the `prune_orphaned_nodes()` method (TTL expiry only; the name is kept for API compatibility).
 - **Step 3:** Integrate optimization triggers into `rebuild_index_parallel`.
 
 ---

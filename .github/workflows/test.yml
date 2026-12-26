@@ -1,4 +1,5 @@
-# Real test gate: runs the actual test suites on every PR and push to main.
+# Real test gate: runs the actual test suites on every PR and push to
+# main or a release branch.
 #
 # This is the correctness gate (distinct from benchmarks.yml, which is a perf
 # audit). A red run here MUST block merge — no `continue-on-error`, no silent
@@ -14,9 +15,9 @@ name: Tests
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
 
 permissions:
   contents: read

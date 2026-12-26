@@ -40,8 +40,8 @@ GenesisBlockDB can be used in three broad modes:
 |---|---|---|---|
 | **Node.js / TypeScript embedded** | ✅ Published | `npm install @freshair129/gks-genesis-block-native` | Primary embedded desktop/server package; Node.js `>=20` |
 | **Rust core** | ✅ Source only | clone repo + `cargo build --release` | Root crate intentionally remains `publish = false` until a stable public Rust API exists; see the accepted [crates.io ADR](docs/adr/ADR--GENESISDB-RUST-CRATES-IO-DISTRIBUTION.md) |
-| **Standalone REST server** | ✅ Published | GitHub Release binaries or `docker run -e GENESIS_API_KEY -p 3000:3000 -v genesisdb-data:/data ghcr.io/freshair129/genesisblock:0.2.8` | Linux x64, Windows x64, macOS x64/arm64 binaries include SHA-256 sidecars; GHCR image is public |
-| **MCP server** | ✅ Published | `npx --yes --package @freshair129/gks-genesis-block-native@0.2.8 genesisblock-mcp` | Set `GENESIS_DB_PATH` for the database directory; distributed with the main npm package |
+| **Standalone REST server** | ✅ Published | GitHub Release binaries or `docker run -e GENESIS_API_KEY -p 3000:3000 -v genesisdb-data:/data ghcr.io/freshair129/genesisblock:0.2.10` | Linux x64, Windows x64, macOS x64/arm64 binaries include SHA-256 sidecars; GHCR image is public |
+| **MCP server** | ✅ Published | `npx --yes --package @freshair129/gks-genesis-block-native@0.2.10 genesisblock-mcp` | Set `GENESIS_DB_PATH` for the database directory; distributed with the main npm package |
 | **Python SDK** | ✅ Published | `python -m pip install genesisblockdb-client` | PyPI `0.1.0`; REST client, imported as `genesisdb`; requires Python `>=3.10` and a running server |
 | **Go SDK** | ✅ Published | `go get github.com/Freshair129/GenesisBlock/genesisdb-go@v0.1.0` | Version tag resolves through the public Go module proxy; REST client for the standalone server |
 | **Android** | ✅ Published | Maven Central: `io.github.freshair129:genesisdb-android:0.1.2` | Preferred Android path; resolves anonymously |
@@ -49,7 +49,7 @@ GenesisBlockDB can be used in three broad modes:
 | **React Native** | ✅ Published | `npm install react-native-genesisdb` | Android uses Maven Central; iOS uses CocoaPods + published xcframework during install |
 | **iOS binary** | ✅ Published | `GenesisBlockDB.xcframework.zip` from GitHub Releases | General public SPM package URL is not yet the canonical path |
 | **C FFI** | ✅ Source only | build Rust with `ffi` feature + use `include/genesisdb.h` | Suitable for C/C++/Swift/other FFI hosts |
-| **Docker / OCI** | ✅ Published | `ghcr.io/freshair129/genesisblock:0.2.8` | Public GHCR image; data persists at `/data` when mounted to a named volume |
+| **Docker / OCI** | ✅ Published | `ghcr.io/freshair129/genesisblock:0.2.10` | Public GHCR image; data persists at `/data` when mounted to a named volume |
 | **PyPI** | ✅ Published | `python -m pip install genesisblockdb-client` | Version `0.1.0`; clean public registry install passed in [run 36322437144](https://github.com/Freshair129/GenesisBlock/actions/runs/36322437144) |
 | **crates.io** | 🟡 Not published; decision resolved | — | Root crate remains `publish = false` until a stable public Rust API exists; see the accepted [ADR](docs/adr/ADR--GENESISDB-RUST-CRATES-IO-DISTRIBUTION.md) |
 | **Public Go module distribution** | ✅ Published | `go get github.com/Freshair129/GenesisBlock/genesisdb-go@v0.1.0` | Clean Go consumer and live-server integration passed on the versioned tag |
@@ -142,14 +142,14 @@ GenesisBlockDB REST server
    Rust engine
 ```
 
-Stable server binaries are available from [GitHub Releases](https://github.com/Freshair129/GenesisBlock/releases/tag/v0.2.8), with SHA-256 sidecars for Linux x64, Windows x64, macOS x64, and macOS arm64. The public GHCR image is `ghcr.io/freshair129/genesisblock:0.2.8`; mount a named volume at `/data` so database state survives container replacement. The release image was pulled without credentials and passed a write/restart persistence smoke.
+Stable server binaries are available from [GitHub Releases](https://github.com/Freshair129/GenesisBlock/releases/tag/v0.2.10), with SHA-256 sidecars for Linux x64, Windows x64, macOS x64, and macOS arm64. The public GHCR image is `ghcr.io/freshair129/genesisblock:0.2.10`; mount a named volume at `/data` so database state survives container replacement. The image was pulled anonymously and passed an authenticated write/restart persistence smoke in [workflow run 39050029414](https://github.com/Freshair129/GenesisBlock/actions/runs/39050029414).
 
 ### 4. MCP server — AI agents
 
 Install and run the published CLI without cloning the repository:
 
 ```bash
-npx --yes --package @freshair129/gks-genesis-block-native@0.2.8 genesisblock-mcp
+npx --yes --package @freshair129/gks-genesis-block-native@0.2.10 genesisblock-mcp
 ```
 
 Set `GENESIS_DB_PATH` in the MCP host process to choose the database directory. The CLI is included in the main npm package, and a clean consumer installed the public npm version, completed the MCP handshake with five tools, and wrote through the native addon. See the [MCP guide](docs/MCP-GUIDE.md) for client configuration.
@@ -328,7 +328,7 @@ This is the underlying path used by the iOS native SDK and can also be integrate
 
 ### 12. Docker / GHCR — published server image
 
-Pull and run the public v0.2.8 image with persistent storage:
+Pull and run the public v0.2.10 image with persistent storage:
 
 ```bash
 export GENESIS_API_KEY="$(openssl rand -hex 32)"
@@ -337,10 +337,10 @@ docker run --rm \
   -e GENESIS_API_KEY \
   -p 3000:3000 \
   -v genesisdb-data:/data \
-  ghcr.io/freshair129/genesisblock:0.2.8
+  ghcr.io/freshair129/genesisblock:0.2.10
 ```
 
-The example supplies a non-empty `GENESIS_API_KEY` to the published image. The Dockerfile in this source binds to all container interfaces, and images rebuilt from this source fail to start without a non-empty key. Keep the generated value for clients to send as `Authorization: Bearer <key>`. The image listens on port `3000` and stores database files under `/data`. Back up the mounted volume while the server is stopped, or after taking an application-consistent copy. An anonymous GHCR pull and a write/restart smoke using the same volume both passed. Binary archives and SHA-256 sidecars are attached to the [v0.2.8 release](https://github.com/Freshair129/GenesisBlock/releases/tag/v0.2.8).
+The example supplies a non-empty `GENESIS_API_KEY` to the published image. The Dockerfile binds to all container interfaces, and images rebuilt from this source fail to start without a non-empty key. Keep the generated value for clients to send as `Authorization: Bearer <key>`. The image listens on port `3000` and stores database files under `/data`. Back up the mounted volume while the server is stopped, or after taking an application-consistent copy. An anonymous pull and authenticated write/restart smoke with the same volume passed against `v0.2.10` in [workflow run 39050029414](https://github.com/Freshair129/GenesisBlock/actions/runs/39050029414). Binary archives and SHA-256 sidecars are attached to the [v0.2.10 release](https://github.com/Freshair129/GenesisBlock/releases/tag/v0.2.10).
 
 ### 13. PyPI — published
 
@@ -405,7 +405,7 @@ Tracked in [#166](https://github.com/Freshair129/GenesisBlock/issues/166).
 
 - **Hybrid queries in one engine**: HNSW vector search, index-backed graph traversal, and SQL-projected property filtering fused in-process — no cross-store glue code.
 - **Bitemporal time travel on two axes**: `valid_at` (when a fact was true in the world) and `tx_as_of` (what the database believed at a past commit) over a framed, signed journal; `recorded_at` is queryable and `caused_by` provenance chains automatically on supersede. Correctness is pinned by a dedicated matrix suite (`tests/bitemporal_matrix_wp31_tests.rs`).
-- **Retention profiles**: `frontier_only` (default — folds history at every checkpoint, cost-neutral) or `full` (keeps the replayable journal for time travel); the fold is the single history-destruction boundary, and questions beyond the retained horizon fail loudly (`beyond_horizon`) instead of returning silently wrong answers.
+- **Retention profiles**: `full` (default — keeps history and does not fold at a checkpoint) or `frontier_only` (folds at every checkpoint); the fold is the single history-destruction boundary, and questions beyond the retained horizon fail loudly (`beyond_horizon`) instead of returning silently wrong answers.
 - **Measured cross-dimension advantage**: fused vector+graph+AS-OF queries run **115–188× faster** than the equivalent DIY single-file SQLite assembly at 100k nodes × 1024 dims ([moat verdict](docs/REPORT--G3-MOAT-VERDICT.md)) — disclosed honestly: bulk ingest is currently slower than SQLite's, and the corpus is synthetic (real-corpus run scheduled).
 - **Vector memory that scales down**: per-collection vector spaces (own model/dim/metric), asynchronous HNSW indexing, F16/SQ8/BQ quantization with an off-RAM rerank sidecar, and WAL compaction/checkpointing.
 - **Embedded everywhere**: Node.js N-API addon, standalone Axum REST server, MCP server, Python and Go SDKs — plus a C FFI (`genesisdb_*`) powering iOS and Android native surfaces and a React Native package, all from the same crate.
@@ -508,7 +508,7 @@ Agent context: [AGENT.md](AGENT.md) · Contributor workflow: [CONTRIBUTING.md](C
 
 - **Framed, signed journal as the durability authority** (`wal/active.gwal` + sealed, checksummed history segments): every mutation is a sequenced frame (`frame_seq`); acked writes replay from the durable frontier after any crash. Legacy `genesis-graph.wal` databases migrate transparently on open.
 - **Snapshot instant-load**: materialized state files (`state.json`, `nodes.bin`, `edges.bin`, per-collection `vec_<name>.bin`) let reopen skip full replay; the journal remains the source of truth and rebuildable projections never outrank it.
-- **Retention profiles** chosen at `open()`: `frontier_only` (default — fold at every checkpoint, cost-neutral), `full` (keep the replayable tx-time history), or `budget:<bytes>`. The fold is the single history-destruction boundary; time-travel questions past the retained horizon fail loudly with `beyond_horizon`.
+- **Retention profiles** chosen at `open()`: `full` (default — keeps history and does not fold at a checkpoint), `frontier_only` (folds at every checkpoint), or `budget:<bytes>`. The fold is the single history-destruction boundary; time-travel questions past the retained horizon fail loudly with `beyond_horizon`.
 - **WAL compaction / checkpointing** to live state, embedded SQLite projection for properties/labels/app tables, and governance/consensus primitives (tiers, ed25519-signed events, CRDT sync).
 
 ### Query surface
@@ -534,7 +534,7 @@ Agent context: [AGENT.md](AGENT.md) · Contributor workflow: [CONTRIBUTING.md](C
   and `fvec_<name>.bin` are materialized on-disk state used for fast reload and recovery —
   they never outrank the journal in the durability contract.
 - The **retention profile** decides how much transaction-time history the journal keeps
-  (`frontier_only` default / `full` / `budget:<bytes>`); folding history is the only
+  (`full` default / `frontier_only` / `budget:<bytes>`); folding history is the only
   operation that destroys it, and queries past the retained horizon fail loudly.
 - `projection.sqlite` is an engine-owned, rebuildable relational projection. It is not a
   caller-owned database and should not be written directly.

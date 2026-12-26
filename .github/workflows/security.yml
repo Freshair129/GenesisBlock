@@ -8,7 +8,7 @@ name: Security Audit
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
     paths:
       - '**/Cargo.toml'
       - '**/Cargo.lock'
@@ -18,7 +18,7 @@ on:
       - 'scripts/run_security_audit.py'
       - 'scripts/test_security_audit.py'
   pull_request:
-    branches: [ main ]
+    branches: [ main, 'release/**' ]
   schedule:
     # Weekly, Monday 06:00 UTC — surfaces advisories filed against pinned deps.
     - cron: '0 6 * * 1'
@@ -62,4 +62,4 @@ jobs:
           # The validation step fails when an exception expires, lacks ownership,
           # or survives beyond its declared package-version removal gate.
           # Real vulnerabilities must never be placed in this list.
-          ignore: RUSTSEC-2025-0141,RUSTSEC-2026-0204
+          ignore: RUSTSEC-2025-0141
