@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Hourly maintenance deleted data.** Every non-MASTER node without an edge was
   retracted after one hour of uptime. Nodes already removed this way are not
   restored by upgrading.
+- **Crafted `query_sql` text could abort the process.** The one-statement check
+  missed a `;` after a variable such as `$x(')`, and a long statement tail then
+  overflowed the stack.
 - **Acknowledged data could be lost.** In v0.2.10 one commit larger than 64 MiB
   (for example about 730 vectors of 1,536 dimensions in one `bulk_add_nodes`
   call) returned success and was later discarded. Bulk calls now split, and
