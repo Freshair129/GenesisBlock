@@ -54,6 +54,11 @@ step is needed.
 - Checked on Linux with databases written by the official v0.2.9 and v0.2.10
   servers (100 nodes), and with one that v0.2.9 could no longer open
   (`corrupt segment`, 4,700 vectors): all nodes and the test edge were present.
+- `tests/upgrade_v0_2_11_tests.rs` repeats the upgrade on every test run, with
+  small databases written by the official Linux v0.2.9 and v0.2.10 servers: 40
+  nodes, 20 edges (one retracted), one superseded node, one vector query and a
+  relational table with an update and a delete. The database is then written to
+  and reopened twice. It does not cover large or damaged databases.
 - A database that v0.2.10 left unopenable after a large batch has not been
   tried.
 - A batch that v0.2.10 acknowledged and then discarded is not in the database.
