@@ -27289,26 +27289,40 @@ impl Storage {
             RetentionProfile::Full => false,
             RetentionProfile::Budget(n) => self.sealed_history_bytes() > *n,
         };
+        let mut folded = false;
         if should_fold && checkpoint {
             // RCA--SLICE0-DURABILITY defect 3: a snapshot written WITHOUT a
             // journal cursor would make the next open skip tail replay
             // entirely — silently dropping every write acked after this
             // point. If the payload build fails, abort the checkpoint loudly
             // instead: the previous snapshot + the (unfolded) journal remain
-            // a complete recovery source (I8).
-            let (payload, count) = self.build_compacted_wal()?;
-            // A failed FOLD is safe (the journal keeps full history and the
-            // cursor below still filters correctly) — but it must not be
-            // silent: the journal will regrow until a fold succeeds.
-            if self
-                .checkpoint_wal_payload(payload, frontier_seq, count)
-                .is_err()
-            {
-                println!(
-                    "wal: journal fold failed — snapshot proceeding; journal retains full history until the next successful fold."
-                );
+            // a complete recovery source (I8). A size limit is the exception:
+            // nothing is wrong with the state, so keep the journal unfolded
+            // and snapshot it (RCA--COMPACTION-PROOF-QUADRATIC).
+            match self.build_compacted_wal() {
+                Ok((payload, count)) => {
+                    folded = true;
+                    // A failed FOLD is safe (the journal keeps full history and
+                    // the cursor below still filters correctly) — but it must
+                    // not be silent: the journal will regrow until a fold
+                    // succeeds.
+                    if self
+                        .checkpoint_wal_payload(payload, frontier_seq, count)
+                        .is_err()
+                    {
+                        println!(
+                            "wal: journal fold failed — snapshot proceeding; journal retains full history until the next successful fold."
+                        );
+                    }
+                }
+                Err(error) if Self::is_fold_size_limit(&error) => println!(
+                    "wal: journal fold skipped ({}) — snapshot proceeding; journal retains full history.",
+                    error.reason
+                ),
+                Err(error) => return Err(error),
             }
-        } else {
+        }
+        if !folded {
             // Non-folding checkpoint: the fold is normally the tombstone-GC
             // boundary (build_compacted_wal), so sweep the registry here —
             // otherwise state.json grows without bound under full/budget.
@@ -30760,6 +30774,25 @@ impl Storage {
         Ok(proofs)
     }
 
+    fn is_fold_size_limit(error: &Error) -> bool {
+        error.reason.starts_with("COMPACTION_PROOF_TOO_LARGE")
+            || error.reason.starts_with("JOURNAL_AUTH_PREFLIGHT_LIMIT")
+    }
+
+    /// A folded journal over the authorization budget could be neither folded
+    /// again nor restored from a backup. Checked while the payload grows,
+    /// because source proofs can multiply it far beyond the live state.
+    fn ensure_fold_within_budget(&self, payload: &[u8], count: usize) -> Result<()> {
+        let budget = self.journal_authorization_budget;
+        if payload.len() as u64 > budget.max_payload_bytes || count > budget.max_event_count {
+            return Err(Error::from_reason(format!(
+                "JOURNAL_AUTH_PREFLIGHT_LIMIT: folded journal exceeds {} bytes or {} events",
+                budget.max_payload_bytes, budget.max_event_count
+            )));
+        }
+        Ok(())
+    }
+
     /// Serialize current live state as the fold payload (the `SignedEvent`
     /// JSONL lines the writer thread frames into a base segment at the fold
     /// frontier — WP-1.2). Split out of `compact_unlocked` so
@@ -30833,6 +30866,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
         for (id, proof) in &authority_proofs.retractions {
             let tombstone = self
@@ -30850,6 +30884,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         // Definitions and calibrated packing state precede every vector, even
@@ -30866,6 +30901,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         // 1. Write current live nodes. The resident node is lean (no embedding),
@@ -30981,6 +31017,7 @@ impl Storage {
                     buf.extend_from_slice(&json);
                     buf.push(b'\n');
                     count += 1;
+                    self.ensure_fold_within_budget(&buf, count)?;
                 }
             }
         }
@@ -31011,6 +31048,7 @@ impl Storage {
                 buf.extend_from_slice(json.as_bytes());
                 buf.push(b'\n');
                 count += 1;
+                self.ensure_fold_within_budget(&buf, count)?;
             }
         }
 
@@ -31118,6 +31156,7 @@ impl Storage {
                 buf.extend_from_slice(&json);
                 buf.push(b'\n');
                 count += 1;
+                self.ensure_fold_within_budget(&buf, count)?;
             }
         }
 
@@ -31129,6 +31168,7 @@ impl Storage {
             buf.extend_from_slice(json.as_bytes());
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         // 5. Preserve transaction identities and stable frontier across WAL
@@ -31139,6 +31179,7 @@ impl Storage {
             buf.extend_from_slice(json.as_bytes());
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         let ready_migration = fs::read(self.path.join("state.json"))
@@ -31182,6 +31223,7 @@ impl Storage {
                 buf.extend_from_slice(&json);
                 buf.push(b'\n');
                 count += 1;
+                self.ensure_fold_within_budget(&buf, count)?;
             }
             let receipt = Event::GenerationPublished(GenerationPublishedEvent {
                 version: 1,
@@ -31192,6 +31234,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         if let Some(generation) = self.published_generation.read().clone() {
@@ -31204,6 +31247,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         let policy = self.access_policy.read().clone();
@@ -31223,6 +31267,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         if let Some(activation) = self.schema6_activation.read().clone() {
@@ -31232,6 +31277,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         Ok((buf, count))

@@ -66,24 +66,26 @@ and writes one bundle file at a single stable frontier. It returns a
 `BackupBundleInfo` that includes the bundle's `sha256`. It needs a writable
 handle, and `destination` must not exist yet and must be outside the database
 directory; give it as an absolute path, because a bare file name fails. Its
-checkpoint can fold the journal (always under the default `frontier_only`,
+checkpoint can fold the journal (under the default `frontier_only`,
 under `budget:<bytes>` once over budget), which discards transaction-time
 history.
 
 The bundle contains `identity.bin`. Protect it like a private key.
 
-> **Known limitations in this version.** `export_backup` and `save_state` fail
-> in the cases below. The journal stays intact and the database still opens, but
-> no snapshot or bundle is written, so check their result.
+> **Folds that are skipped.** A checkpoint keeps the journal unfolded, and
+> still writes the snapshot, when a fold would exceed a size limit: 1 MiB for
+> the source transaction kept with each record, or 100,000 events or 64 MiB
+> before or after the fold. The process prints `journal fold skipped`. One bulk
+> insert of 1,024 nodes is enough. The journal then keeps growing, as under
+> `full`, so watch its disk use. An explicit `compact()` returns the error.
 >
-> - `COMPACTION_PROOF_TOO_LARGE` under the default retention, for example after
->   one bulk insert of 10,000 nodes.
-> - `JOURNAL_AUTH_PREFLIGHT_LIMIT` when a checkpoint has to fold more than
->   100,000 events or 64 MiB of event payload.
+> **Folds that grow the journal.** Below those limits, a fold stores the source
+> transaction with every record it created, so batches of about 16 to 64 nodes
+> can make the folded journal many times larger, up to 64 MiB.
 >
 > **Restore size limit.** `restore_backup` rejects a bundle whose journal holds
-> more than 100,000 events or more than 64 MiB of event payload. A checkpoint
-> that does not fold (`full` retention) does not check this at export.
+> more than 100,000 events or more than 64 MiB of event payload. `export_backup`
+> does not check this when the journal was not folded.
 >
 > Test-restore every bundle. If export or the test restore fails, use the
 > directory copy below. `open_with_membership` applies the same size limit

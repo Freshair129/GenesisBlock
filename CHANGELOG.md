@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Checkpoint, `export_backup` and `restore_backup` no longer reject events that
   hold full-precision floats, such as normalized embeddings.
+- A checkpoint no longer fails after a bulk insert. When folding the journal would
+  exceed a size limit, the checkpoint keeps the journal and writes the snapshot.
+  `compact()` now returns an error instead of writing a journal over 64 MiB or
+  100,000 events.
 - Vector search could not reach about 1.5% of stored vectors in collections
   above 4,096 vectors (`hnsw_rs` 0.3.4 reverse-link defect). Requires `hnsw_rs`
   0.3.5. Indexes are rebuilt on open, so existing databases are repaired by

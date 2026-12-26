@@ -156,8 +156,7 @@ fn self_recall_bulk_insert() {
 fn self_recall_survives_reopen() {
     let path = fresh("self_recall_reopen");
     // "full" retention: a checkpoint writes the snapshot without folding the
-    // journal. The default profile folds first, which fails at this size with
-    // COMPACTION_PROOF_TOO_LARGE and leaves no snapshot to reopen from.
+    // journal, independent of the default profile's fold size limits.
     let vectors = {
         let s = open_retaining(&path, DIM, Some("full"));
         let (s, vectors) = build_bulk_into(s, 10_000);

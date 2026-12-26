@@ -418,3 +418,83 @@ fn backup_restore_budget_failure_does_not_publish_target() {
         .to_string_lossy()
         .starts_with(".genesis-restore-")));
 }
+
+fn plain_nodes(prefix: &str, count: usize) -> Vec<NodeInput> {
+    (0..count)
+        .map(|index| NodeInput {
+            id: Some(format!("{prefix}{index}")),
+            labels: vec![],
+            props: Some(serde_json::json!({ "text": "x".repeat(200) })),
+            embedding: Some(vec![0.25, 0.75]),
+            lang: None,
+            valid_from: None,
+            caused_by: None,
+            ttl: None,
+            collection: None,
+        })
+        .collect()
+}
+
+fn assert_snapshot_without_fold(root: TempDir, storage: Storage, nodes: usize) {
+    let frontier = storage.stable_frontier();
+    storage.save_state().unwrap();
+    assert!(
+        !Storage::journal_list_segments(&storage.path)
+            .iter()
+            .any(|segment| segment.kind == SEG_KIND_BASE && segment.max_seq == frontier),
+        "the checkpoint folded the journal"
+    );
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.path().join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["journal"]["frontier_seq"].as_u64(), Some(frontier));
+    // An explicit compaction has no snapshot to fall back on, so it reports it.
+    assert!(storage.compact().is_err());
+    drop(storage);
+
+    let reopened = Storage::open(open_options(root.path(), false)).unwrap();
+    assert_eq!(reopened.nodes.len(), nodes);
+}
+
+#[test]
+fn oversized_source_proof_checkpoints_without_folding() {
+    let root = TempDir::new().unwrap();
+    let storage = Storage::open(open_options(root.path(), false)).unwrap();
+    // One 1,024-node batch exceeds the 1 MiB proof cap.
+    storage.bulk_add_nodes(plain_nodes("bulk", 1_024)).unwrap();
+    assert_snapshot_without_fold(root, storage, 1_024);
+}
+
+#[test]
+fn oversized_folded_journal_checkpoints_without_folding() {
+    let root = TempDir::new().unwrap();
+    let mut storage = Storage::open(open_options(root.path(), false)).unwrap();
+    storage.bulk_add_nodes(plain_nodes("small", 64)).unwrap();
+    // The source journal fits; 64 copies of the source batch do not.
+    storage.journal_authorization_budget = budget(256 * 1024, 100_000);
+    Storage::preflight_journal_authorization_budget(
+        root.path(),
+        storage.journal_authorization_budget,
+    )
+    .unwrap();
+    assert_snapshot_without_fold(root, storage, 64);
+}
+
+#[test]
+fn oversized_source_journal_checkpoints_without_folding() {
+    let root = TempDir::new().unwrap();
+    let mut storage = Storage::open(open_options(root.path(), false)).unwrap();
+    storage.bulk_add_nodes(plain_nodes("small", 4)).unwrap();
+    storage.journal_authorization_budget = budget(1, 100_000);
+    assert_snapshot_without_fold(root, storage, 4);
+}
+
+#[test]
+fn invalid_journal_signature_still_aborts_the_checkpoint() {
+    let root = TempDir::new().unwrap();
+    let storage = Storage::open(open_options(root.path(), false)).unwrap();
+    let mut forged = storage.sign_event(&Event::Batch(Vec::new()));
+    forged.signature[0] ^= 1;
+    append_signed_event(&storage, forged);
+    let error = storage.save_state().unwrap_err();
+    assert!(error.reason.contains("SYNC_AUTH_REQUIRED"), "{error}");
+}
