@@ -180,6 +180,10 @@ mod projection_rebuild_tests;
 
 // --- Types (PROTOCOL §3) ---
 
+/// Newest SuperNode snapshots kept per cluster. Drift compares only with the
+/// latest one; the rest is for trend queries.
+const MAX_META_HISTORY_PER_CLUSTER: usize = 24;
+
 #[cfg_attr(feature = "napi-bindings", napi(object))]
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct OpenOptions {
@@ -23975,7 +23979,10 @@ impl Storage {
                 };
 
                 self.meta_nodes.insert(*c_id, sn.clone());
-                self.meta_history.entry(*c_id).or_default().push(sn);
+                let mut history = self.meta_history.entry(*c_id).or_default();
+                history.push(sn);
+                let excess = history.len().saturating_sub(MAX_META_HISTORY_PER_CLUSTER);
+                history.drain(..excess);
             }
         }
         for entry in self.edges.iter() {
@@ -24014,10 +24021,10 @@ impl Storage {
         self.require_unscoped_read()?;
         println!("maintenance: executing autonomic maintenance...");
         self.prune_orphaned_nodes()?;
-        self.generate_meta_graph()?;
         Ok(())
     }
 
+    /// Retracts nodes whose TTL has expired. A node without edges is kept.
     pub fn prune_orphaned_nodes(&self) -> Result<()> {
         let _read_guard = self.commit_lock.lock();
         self.ensure_readable()?;
@@ -24027,25 +24034,12 @@ impl Storage {
 
         for entry in self.nodes.iter() {
             let node = entry.value();
-            let u32_id = entry.key();
 
             // TTL Expiration Check
             if let Some(expires_at) = &node.expires_at {
                 if now > *expires_at {
                     to_delete.push(node.id.clone());
                     println!("ttl: expired for node '{}'", node.id);
-                    continue;
-                }
-            }
-
-            // Legacy Orphan Pruning
-            let is_master = node.labels.contains(&"MASTER".to_string());
-            if !is_master {
-                let has_in = self.in_idx.contains_key(u32_id);
-                let has_out = self.out_idx.contains_key(u32_id);
-                if !has_in && !has_out {
-                    to_delete.push(node.id.clone());
-                    println!("maintenance: pruning orphaned node '{}'", node.id);
                 }
             }
         }

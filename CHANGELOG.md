@@ -9,8 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.11] - unreleased
 
+### Changed
+
+- Hourly maintenance (Node.js addon) now only removes nodes whose TTL has
+  expired. It no longer builds the meta-graph, so `getMetaHistory` returns only
+  the results of explicit builds, at most 24 entries per cluster. To remove a
+  node that has no edges, set a TTL or retract it.
+
 ### Fixed
 
+- **Hourly maintenance deleted data.** Every non-MASTER node without an edge was
+  retracted after one hour of uptime. Nodes already removed this way are not
+  restored by upgrading.
 - **Acknowledged data could be lost.** In v0.2.10 one commit larger than 64 MiB
   (for example about 730 vectors of 1,536 dimensions in one `bulk_add_nodes`
   call) returned success and was later discarded. Bulk calls now split, and

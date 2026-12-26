@@ -55,11 +55,11 @@ pub struct Storage {
 Implement Cosine Similarity to measure the angular distance between high-dimensional vectors, providing a robust metric for "meaning shift" regardless of vector magnitude.
 
 ### 2.2 Autonomic Monitoring
-In `perform_autonomic_optimization`, the engine will:
+On an explicit meta-graph build (`generate_meta_graph`), not in the hourly maintenance task (v0.2.11), the engine will:
 1. Generate current `SuperNodes`.
 2. Compare them against the `meta_history`.
 3. Calculate `drift`.
-4. Store the results for trend analysis.
+4. Store the results for trend analysis, keeping at most 24 entries per cluster.
 
 ## 3. Implementation Plan
 - **Step 1:** Update `SuperNode` struct and add `meta_history` to `Storage`.
