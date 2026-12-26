@@ -39,17 +39,14 @@ propagates these errors and so fails closed.
 (0.30.1 did). `src/lib.rs` uses no heap-limit or release-memory API. The option also changes how the
 page cache is grouped, so memory use may differ; this was not measured.
 
-### Open: the committed Linux addon is not fixed (issues 284, 289, 290, 291, 294)
+### The committed Linux addon (issues 284, 289, 290, 291, 294)
 
-`npm/linux-x64-gnu/index.linux-x64-gnu.node` is committed and was not rebuilt. Its strings show
-`rusqlite` 0.32.1 (`libsqlite3-sys` 0.30.1, SQLite 3.46.0), `serde_json` 1.0.150 and
-`hnsw_rs` 0.3.4. npm releases build fresh addons, so they are not affected. A consumer that copies
-this file (`npm/linux-x64-gnu/README.md` names the zuri-ai `ki17` image stage) still gets the old
-SQLite and the issue 294 vector defect. Whether that addon can reach the `serde_json` defects was
-not assessed. The audit reads lockfiles only, so it does not see this file.
-
-Issues 284, 289, 290, 291 and 294 stay open for that consumer until the file and its README
-provenance table are refreshed from a hosted build.
+npm releases build fresh addons, but a consumer that copies the committed
+`npm/linux-x64-gnu/index.linux-x64-gnu.node` (its README names the zuri-ai `ki17` image stage) gets
+that file. Until 2026-12-26 it still contained `rusqlite` 0.32.1 (SQLite 3.46.0), `serde_json`
+1.0.150 and `hnsw_rs` 0.3.4. It is now rebuilt from this branch and contains `rusqlite` 0.41.1,
+`serde_json` 1.0.157 and `hnsw_rs` 0.3.5. The audit reads lockfiles only, so it does not see this
+file. Consumers must copy the new file to get the fixes.
 
 ## I-2: a missed statement terminator in `query_sql` aborts the process
 

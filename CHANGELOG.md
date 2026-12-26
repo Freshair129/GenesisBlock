@@ -25,11 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RUSTSEC-2026-0459: upgrade `rusqlite` to 0.41 (`libsqlite3-sys` 0.39.1,
   bundled SQLite 3.54.1). The read-only SQL surface now fails the query if its
   sandbox limit, authorizer or deadline handler cannot be installed.
-- Open: the committed `npm/linux-x64-gnu/index.linux-x64-gnu.node` was not rebuilt
-  and still contains `rusqlite` 0.32.1, `serde_json` 1.0.150 and `hnsw_rs` 0.3.4.
-  npm releases build fresh addons, but consumers that copy this file still get the
-  old SQLite and the issue #294 vector defect until it is refreshed from a hosted
-  build.
+- The committed `npm/linux-x64-gnu/index.linux-x64-gnu.node` is rebuilt from this
+  source, so consumers that copy it also get these fixes.
 - `query_sql` rejects multi-statement text hidden behind a variable such as
   `$x(')`. With `rusqlite` 0.41 such input could overflow the stack and abort the
   process.

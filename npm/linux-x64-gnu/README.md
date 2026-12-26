@@ -19,18 +19,18 @@ per-triple packages get their binaries.
 
 | Fact | Value |
 |---|---|
-| Built from | PR #217 merge checkout `209cc36b455c6e9622b046eb6060b69d9cd4d681` (hosted workflow run `37439589499`, job `112189748409`); this is build-source provenance, not the later distribution commit |
-| Engine qualification | Candidate upgrade; historical integration baseline `e15e35b0093394e0a8880af7f4e6f63cf81223b7` remains historical evidence only. See the [worker ADR](../../docs/ADR--GENESISRAG17-SEPARATE-WORKER-PUBLICATION.md) |
+| Built from | PR 298 merge checkout `0e199dc66bc6be9a1d683f2a7b9c4c0c418ef177`, whose tree (`eec4b95049f42407f187ff40554a05eebe41a6bf`) is identical to PR head `057562e96a7ea937f1c1bf0d01ec415221afb276`. Rebuilt outside CI in the same container image; the SHA-256 equals the one logged by hosted workflow run `51894122665`, job `160442148735`, so the bytes are the same |
+| Engine qualification | Worker tests only. The [worker ADR](../../docs/ADR--GENESISRAG17-SEPARATE-WORKER-PUBLICATION.md) describes the qualification of the previous addon (source `209cc36b455c6e9622b046eb6060b69d9cd4d681`); it has not been repeated for this one |
 | Target triple | `x86_64-unknown-linux-gnu` |
 | Build command | `npm ci --ignore-scripts && npm run build -- --cargo-flags=--locked` (`napi build --platform --release`) |
-| Build environment | Debian Bookworm container `rust:1.98.1-bookworm`; `rustc 1.98.1 (48a229cea 2026-09-01)`, Cargo `1.98.1`, Node `v24.18.0`, npm `11.16.0`; runner Ubuntu 24.04.5 |
-| Cargo.lock SHA-256 | `b58d8a0490cf44c88b905d573e2f7cb51d1fd8bc7d61ea061ad026a6d7eb709e` |
-| package-lock.json SHA-256 | `4dccc43c6ae07e7fb840b52342a65be2c47498308cae29396c1abf3e1ba0eb70` |
-| Size | 11,039,392 bytes (10.5 MiB) |
-| SHA-256 | `b678dfd7ee125d33d877b008e3af2c2a36ee9fa5203d043248cf2b9974e778e1` |
+| Build environment | Debian Bookworm container `rust:1.98.1-bookworm` (`sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e`), checkout at `/__w/GenesisBlock/GenesisBlock`; `rustc 1.98.1 (48a229cea 2026-09-01)`, Cargo `1.98.1`, Node `v24.18.0`, npm `11.16.0` |
+| Cargo.lock SHA-256 | `a192567b79613c0f4c731fd2c15454b26f8931f92c0a7b8c57d7366adc4c4d89` |
+| package-lock.json SHA-256 | `b295637b7484d7048014596eb1f1163aa0b7a42cbfa9a0ada5d7ee868753d64c` |
+| Size | 13,968,680 bytes (13.3 MiB) |
+| SHA-256 | `62382e2a442eb301049d510ae19b8e65b115e7d73b4cc8504e85a1fd763303a4` |
 | Highest imported GLIBC | `GLIBC_2.34` |
 | Node used to verify | `v24.18.0` linux-x64 — what `genesisrag17-worker/package.json` requires (`"node": ">=24.18"`) and what the MSP GenesisRAG17 runbook pins |
-| Verified with | Freshly built candidate in run `37439589499`: **32 tests, 26 passed, 0 failed, 6 skipped** because the pinned ONNX model snapshot was absent; the pre-refresh committed addon failed 3 recovery cases. The refreshed committed addon (this file's SHA-256 above) passed the same **26/0/6** suite on PR head `ab38d5079510ccaf566a180bf677a0e94a38bbea`, run `37443730184`, job `112203403569`. The six model-dependent tests remain unverified. |
+| Verified with | **32 tests, 26 passed, 0 failed, 6 skipped** because the pinned ONNX model snapshot was absent, both in hosted run `51894122665` (fresh build) and in the local rebuild. The six model-dependent tests remain unverified |
 
 ### Runtime requirements of this file
 

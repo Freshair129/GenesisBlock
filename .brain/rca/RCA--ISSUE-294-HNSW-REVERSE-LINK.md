@@ -74,8 +74,8 @@ Misses measured by that test (64 dimensions, debug build), RED then GREEN:
 | Bulk insert | 10,000 | 118 | 0 |
 | Reopen | 10,000 | 124 | 0 |
 
-## Still open
+## Committed Linux addon
 
-The committed `npm/linux-x64-gnu/index.linux-x64-gnu.node` was built with
-`hnsw_rs` 0.3.4 and still has this defect. Issue 294 stays open for consumers
-that copy that file until it is refreshed from a hosted build.
+`npm/linux-x64-gnu/index.linux-x64-gnu.node` was rebuilt with `hnsw_rs` 0.3.5 on
+2026-12-26. Consumers that copied the earlier file have this defect until they
+copy the new one.
