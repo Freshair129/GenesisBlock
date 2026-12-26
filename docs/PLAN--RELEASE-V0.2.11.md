@@ -2,8 +2,8 @@
 title: "Release Plan: GenesisBlockDB v0.2.11"
 doc_id: "PLAN--RELEASE-V0.2.11"
 status: draft
-version: "0.4.0"
-updated: "2026-12-23"
+version: "0.5.0"
+updated: "2026-12-26"
 owner: "GenesisBlockDB Engineering"
 ---
 
@@ -173,9 +173,29 @@ The limit is reached at about 727 such vectors in one batch. With `GENESIS_RETEN
 - [x] **Step 1b: Stop for owner approval** of the v0.2.11 text: spec sections 9.1 to 9.4 and 9.6, and section 7 of [`ADR--GENESISDB-JOURNAL-HISTORY`](adr/ADR--GENESISDB-JOURNAL-HISTORY.md), which also lists the README and test changes.
 - [x] **Step 2:** Add the RCA tests, plus one failing test for each of the first four Review Focus items.
 - [x] **Step 3:** Implement in the order F, C, D, A, then the default retention change, with one commit for each. The retention commit includes the README and test changes listed in the ADR.
-- [ ] **Step 4:** Run `cargo test --locked --no-default-features --test checkpoint_batch_growth_tests`. Expected: all pass. `folded_journal_grows_linearly_with_batch_size` needs part B, so add it in v0.3.0.
-- [ ] **Step 5:** Run `gossip_membership_security_tests`, `journal_format_tests` and `wal_compaction_tests`. Expected: all pass with no assertion changed. Tests that expect a fold may set `frontier_only` explicitly.
-- [ ] **Step 6:** Compare bulk ingest, open and checkpoint time with `v0.2.9`, and record the results in the pull request. Also measure RAM and journal size after repeated replacement of the same embeddings, because `full` keeps old vectors.
+- [x] **Step 4:** Run `cargo test --locked --no-default-features --test checkpoint_batch_growth_tests`. Expected: all pass. `folded_journal_grows_linearly_with_batch_size` needs part B, so add it in v0.3.0.
+- [x] **Step 5:** Run `gossip_membership_security_tests`, `journal_format_tests` and `wal_compaction_tests`. Expected: all pass with no assertion changed. Tests that expect a fold may set `frontier_only` explicitly.
+- [x] **Step 6:** Compare bulk ingest, open and checkpoint time with `v0.2.9`, and record the results in the pull request. Also measure RAM and journal size after repeated replacement of the same embeddings, because `full` keeps old vectors.
+
+**Results of steps 4 to 6** (2026-12-26, Linux x86_64, 4 cores, Rust 1.101.0, commit `5e338907`):
+
+- Step 4: `checkpoint_batch_growth_tests` 11 passed.
+- Step 5: `gossip_membership_security_tests` 25, `journal_format_tests` 10 and `wal_compaction_tests` 2 passed.
+- Step 6: official v0.2.9 and v0.2.10 Linux servers against a release build of this branch. `POST /v1/bulk/nodes`, 100 nodes per call, real-valued 384-dimension vectors, default settings, one run each. Shutdown includes the checkpoint.
+
+| Case | Build | Ingest | Shutdown | Open | Disk | RSS after first round / after last |
+|---|---|---|---|---|---|---|
+| 200 nodes | v0.2.9 | 0.05 s | 0.06 s | 0.06 s | 1.4 MB | 16 / 16 MB |
+| | v0.2.10 | 0.13 s | 2.3 s | 0.16 s | 11 MB | 37 / 37 MB |
+| | 0.2.11 | 0.14 s | 0.03 s | 0.16 s | 12 MB | 33 / 33 MB |
+| 1,000 nodes | v0.2.9 | 0.27 s | 0.26 s | 0.35 s | 7.9 MB | 25 / 25 MB |
+| | v0.2.10 | 0.65 s | 11.7 s | 0.84 s | 56 MB | 47 / 47 MB |
+| | 0.2.11 | 0.75 s | 0.16 s | 0.80 s | 58 MB | 63 / 63 MB |
+| 200 nodes, vectors replaced 10 times | v0.2.9 | 0.05 s | 0.11 s | 0.58 s | 4.4 MB | 15 / 33 MB |
+| | v0.2.10 | 0.14 s | 16.6 s | 2.0 s | 113 MB | 38 / 66 MB |
+| | 0.2.11 | 0.14 s | 0.26 s | 1.8 s | 116 MB | 31 / 78 MB |
+
+Compared with v0.2.9, 0.2.11 ingests more slowly and uses about 7 to 26 times the disk and about 2 to 2.5 times the memory in these cases. Ingest time is the first round only. The release notes should say so.
 
 ### Task 5: Upgrade and recovery
 
@@ -183,7 +203,7 @@ The limit is reached at about 727 such vectors in one batch. With `GENESIS_RETEN
 - Test: `tests/upgrade_v0_2_11_tests.rs`
 - Modify: `docs/OPERATIONS.md`
 
-- [ ] **Step 1:** Open copies of databases written by the official v0.2.9 and v0.2.10 servers. Assert that node count, edge count and one vector query match.
+- [x] **Step 1:** Open copies of databases written by the official v0.2.9 and v0.2.10 servers. Assert that node count, edge count and one vector query match.
 - [ ] **Step 2:** Open databases that v0.2.9 and v0.2.10 left unopenable. In Task 3, two databases broken by large vector data opened with every node once the limit was raised. One broken by a large batch has not been tried.
 - [x] **Step 3:** Document the result, the affected versions, and the workaround: set `GENESIS_RETENTION=full` and keep each batch small (for 1,536 dimensions, 500 vectors or fewer). State that a batch already lost by v0.2.10 cannot be recovered from the database and must be loaded again.
 
