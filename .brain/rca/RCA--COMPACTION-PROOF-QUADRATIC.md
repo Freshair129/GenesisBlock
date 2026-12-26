@@ -18,6 +18,11 @@ build, one checkpoint:
 | 768 | 256 | 16 | 11.7 MB | 270 MB | ok |
 | 768 | 256 | 64 | 11.7 MB | 11.7 MB | `COMPACTION_PROOF_TOO_LARGE` |
 
+A fold can also leave a database that does not open. CI on 1e58493 bulk-inserted
+256 nodes of 24 dimensions; the fold succeeded and the next open returned
+`JOURNAL_PREFLIGHT_FAILED: corrupt segment` on Linux, Windows and macOS
+(`small_lossless_l2_and_cosine_top_k_matches_exhaustive_oracle`).
+
 ## Root cause
 
 On schema 6, `build_compacted_wal` writes one materialization per live node,
@@ -26,6 +31,10 @@ signed source transaction. For a batch of N nodes, that transaction is stored
 about 2N times, so size grows with the square of the batch. An envelope over
 1 MiB (`COMPACTED_BASE_EVENT_MAX_BYTES`) is an error, which aborts the checkpoint.
 `bulk_add_nodes` uses batches of 1,024. Introduced by b463eb8 (PR 239).
+
+The writer does not limit the base segment, but the reader rejects a body over
+128 MiB (`MAX_JOURNAL_SEGMENT_BODY_BYTES`). `journal_fold` removes the older
+journal files after writing the segment, so such a database cannot be opened.
 
 Raising the cap would only move the failure and allow gigabyte journals.
 
@@ -41,7 +50,8 @@ exceeds the authorization budget (64 MiB or 100,000 events) before or after the
 fold, the checkpoint skips the fold and writes the snapshot, as `full` retention
 does. The payload size is checked while it is built, which also bounds memory.
 `compact()` returns the error. Signature failures still abort the checkpoint. No
-format or signature rule changes.
+format or signature rule changes. The 64 MiB limit also keeps every new base
+segment below the 128 MiB the reader accepts.
 
 This does not remove the root cause. Such journals do not shrink, and medium
 batches still grow, up to 64 MiB. The roadmap lists a format that stores each
@@ -51,6 +61,7 @@ source transaction once under R2.
 
 `src/journal_authorization_budget_tests.rs` covers an oversized proof, an
 oversized folded journal, an oversized source journal, and a forged signature.
+The recall test above failed on 1e58493 and passes with the fix.
 
 ## Outcome (measured)
 
