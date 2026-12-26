@@ -412,12 +412,14 @@ fn checkpoint_failure_reports_already_committed_publication() {
                 Authorization::Deny
             }
             _ => Authorization::Allow,
-        }));
+        }))
+        .unwrap();
     let result = storage.projection_publish_candidate(&candidate);
     storage
         .projection_db
         .lock()
-        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+        .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
     let error = result.unwrap_err().to_string();
     assert!(
         error.starts_with("PROJECTION_CHECKPOINT_FAILED: projection publication committed;"),

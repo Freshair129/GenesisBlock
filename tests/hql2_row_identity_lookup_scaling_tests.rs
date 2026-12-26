@@ -58,23 +58,18 @@ fn apply(
     started.elapsed()
 }
 
-/// Times `count` upserts of the same long-lived row.
-fn upserts(storage: &Storage, count: usize, round: usize) -> Duration {
-    (0..count)
-        .map(|i| {
-            apply(
-                storage,
-                "records",
-                RelationalMutationKind::Upsert,
-                "long-lived".into(),
-                format!("r{round}-{i}"),
-            )
-        })
-        .sum()
+fn upsert_long_lived(storage: &Storage, value: String) -> Duration {
+    apply(
+        storage,
+        "records",
+        RelationalMutationKind::Upsert,
+        "long-lived".into(),
+        value,
+    )
 }
 
-#[test]
-fn upsert_of_existing_row_does_not_scale_with_other_table_revisions() {
+/// A store with one long-lived row and `other_rows` rows in another table.
+fn store(other_rows: usize) -> (TempDir, Storage) {
     let dir = TempDir::new().unwrap();
     let storage = Storage::open(OpenOptions {
         path: dir.path().to_string_lossy().into_owned(),
@@ -92,13 +87,7 @@ fn upsert_of_existing_row_does_not_scale_with_other_table_revisions() {
         "long-lived".into(),
         "v0".into(),
     );
-    // Warm up statement caches before the first sample.
-    upserts(&storage, 10, 0);
-
-    const SAMPLE: usize = 40;
-    const OTHER_ROWS: usize = 4000;
-    let early = upserts(&storage, SAMPLE, 1);
-    for n in 0..OTHER_ROWS {
+    for n in 0..other_rows {
         apply(
             &storage,
             "chunks",
@@ -107,13 +96,40 @@ fn upsert_of_existing_row_does_not_scale_with_other_table_revisions() {
             "x".into(),
         );
     }
-    let late = upserts(&storage, SAMPLE, 2);
+    (dir, storage)
+}
 
-    let ratio = late.as_secs_f64() / early.as_secs_f64();
-    eprintln!("early {early:?} late {late:?} ratio {ratio:.2}");
+fn median(mut samples: Vec<Duration>) -> Duration {
+    samples.sort();
+    samples[samples.len() / 2]
+}
+
+#[test]
+fn upsert_of_existing_row_does_not_scale_with_other_table_revisions() {
+    const WARM_UP: usize = 10;
+    const SAMPLE: usize = 41;
+    const OTHER_ROWS: usize = 4000;
+    let (_small_dir, small) = store(0);
+    let (_large_dir, large) = store(OTHER_ROWS);
+
+    // Every upsert waits for the disk. Alternate between the stores so a slow
+    // disk affects both, and compare medians so single stalls do not count.
+    let (mut small_samples, mut large_samples) = (Vec::new(), Vec::new());
+    for i in 0..WARM_UP + SAMPLE {
+        let small_time = upsert_long_lived(&small, format!("r{i}"));
+        let large_time = upsert_long_lived(&large, format!("r{i}"));
+        if i >= WARM_UP {
+            small_samples.push(small_time);
+            large_samples.push(large_time);
+        }
+    }
+    let (small, large) = (median(small_samples), median(large_samples));
+
+    let ratio = large.as_secs_f64() / small.as_secs_f64();
+    eprintln!("small {small:?} large {large:?} ratio {ratio:.2}");
     assert!(
         ratio < 2.0,
-        "upsert latency grew {ratio:.2}x after {OTHER_ROWS} other row revisions \
-         (early {early:?}, late {late:?})"
+        "upsert latency grew {ratio:.2}x with {OTHER_ROWS} other row revisions \
+         (small {small:?}, large {large:?})"
     );
 }

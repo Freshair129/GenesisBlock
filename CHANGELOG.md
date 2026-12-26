@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Minimum supported Rust version is now 1.89 (required by the patched bundled SQLite).
+
 ### Added
 
 - Add authenticated `POST /v1/index/coverage/validate` for explicit structural
@@ -16,6 +20,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- API key comparison is constant-time. An invalid `GENESIS_CORS_ORIGIN` now stops
+  the server at startup with an error instead of panicking.
+- RUSTSEC-2026-0459: upgrade `rusqlite` to 0.41 (`libsqlite3-sys` 0.39.1,
+  bundled SQLite 3.54.1). The read-only SQL surface now fails the query if its
+  sandbox limit, authorizer or deadline handler cannot be installed.
+- The committed `npm/linux-x64-gnu/index.linux-x64-gnu.node` is rebuilt from this
+  source, so consumers that copy it also get these fixes.
+- `query_sql` rejects multi-statement text hidden behind a variable such as
+  `$x(')`. With `rusqlite` 0.41 such input could overflow the stack and abort the
+  process.
+- RUSTSEC-2026-0486: update `rustix` to 1.1.6.
+- RUSTSEC-2026-0620 (`curve25519-dalek`): recorded exception until 2027-03-25.
+  Only the AVX-512 backend is affected, and it is compiled only on nightly Rust.
+  Do not build this version with a nightly toolchain on x86_64.
+- RUSTSEC-2026-0543 (`chrono`, unmaintained): recorded exception until
+  2027-03-25; no patched release exists.
+- RUSTSEC-2026-0649, -0650, -0659 (`serde_json`): all three lockfiles already
+  resolve the patched 1.0.157.
+- Replace yanked releases in the lockfiles (`pin-project-lite`; `serde` and
+  `chacha20` in Studio).
 - The standalone server now fails closed when bound outside loopback without a
   non-empty `GENESIS_API_KEY`; this covers the container's default
   `0.0.0.0` bind. Gossip synchronization now uses operator-configured member
@@ -25,6 +49,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Checkpoint, `export_backup` and `restore_backup` no longer reject events that
+  hold full-precision floats, such as normalized embeddings.
+- A checkpoint no longer fails after a bulk insert. When folding the journal would
+  exceed a size limit, the checkpoint keeps the journal and writes the snapshot.
+  Before, a fold could also write a journal segment over 128 MiB, which the engine
+  then refused to open. `compact()` now returns an error instead of writing a journal over 64 MiB or
+  100,000 events.
+- Vector search could not reach about 1.5% of stored vectors in collections
+  above 4,096 vectors (`hnsw_rs` 0.3.4 reverse-link defect). Requires `hnsw_rs`
+  0.3.5. Indexes are rebuilt on open, so existing databases are repaired by
+  restarting on this version.
 - Replay folded relational schema bases and idempotency markers without weakening
   live schema version checks.
 - Map `/v1/insight/gaps` access-policy failures to the same HTTP 401

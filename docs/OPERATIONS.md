@@ -12,44 +12,136 @@ policy) and `CHANGELOG.md`.
 
 Everything lives under the database path (`OpenOptions.path`):
 
-| File / pattern        | Contents                                                        |
-| --------------------- | --------------------------------------------------------------- |
-| `genesis-graph.wal`   | Write-ahead log (append-mostly; compacted into the live state). |
-| `state.json`          | Snapshot manifest: nodes, edges, collection manifest, clocks.   |
-| `vec_<name>.bin`      | Per-collection vector arena (one per collection).               |
-| `meta_<name>.bin`     | Per-collection vector metadata.                                 |
-| `fvec_<name>.bin`     | Exact-f32 rerank sidecar (only for quantized rerank collections).|
-| `identity.bin`        | ed25519 swarm signing key. **Secret — back up securely.**       |
-| `consensus-votes.jsonl` | Durable anti-equivocation vote locks. Keep it with the database backup. |
-| `consensus-commits.jsonl` | Prepared and completed consensus commit receipts. Keep it with the database backup. |
+| File / pattern                  | Contents |
+| ------------------------------- | -------- |
+| `wal/active.gwal`               | Active journal file: framed, uncompressed, signed events. New mutations are appended here. |
+| `journal/J<seq>.gseg`           | Sealed history segment (LZ4). Written when the active file exceeds the seal threshold (64 MiB; with `budget:<N>` retention, N/4 clamped to 64 KiB–64 MiB). `J000000000000.gseg` can also be the migrated legacy WAL. |
+| `journal/B<seq>.gseg`           | Base segment (LZ4): the live state as of journal frame `<seq>`, written when the journal is folded. A fold removes the other segments and resets the active file. |
+| `state.json`                    | Snapshot manifest: collection definitions, clocks, tombstones, journal cursor, and size and SHA-256 of the snapshot files. Written by a checkpoint. |
+| `nodes.bin`                     | Node snapshot. |
+| `edges.bin`                     | Edge snapshot. |
+| `edges_retired.bin`             | Retired-edge snapshot, used by time-travel adjacency. |
+| `projection.sqlite`             | Engine-owned SQLite projection (properties, labels, edge versions, application tables). Never write to it directly. |
+| `projection.sqlite-wal`, `-shm` | SQLite sidecars; only while the database is open or after an unclean stop. |
+| `vec_<name>.bin`                | Per-collection vector arena (one per collection). |
+| `meta_<name>.bin`               | Per-collection vector metadata. |
+| `fvec_<name>.bin`               | Exact-f32 rerank sidecar (only for quantized rerank collections). |
+| `bqmean_<name>.bin`             | Binary-quantization centering vector (only when the collection has one). |
+| `sq8scale_<name>.bin`           | Calibrated SQ8 scale and bias (only when the collection is calibrated). |
+| `vector.bin`, `meta.bin`        | Legacy single-space vector files from before multi-collection; still read, no longer written. |
+| `identity.bin`                  | ed25519 swarm signing key. **Secret — back up securely.** |
+| `consensus-votes.jsonl`         | Durable anti-equivocation vote locks (only when consensus is used). Keep it with the database backup. |
+| `consensus-commits.jsonl`       | Prepared and completed consensus commit receipts (only when consensus is used). Keep it with the database backup. |
+| `genesis.lock`                  | Empty lock file; an exclusive lock on it allows only one process to open the database. |
+| `schema6_migration.json`        | Marker present only during an explicit schema 5 → 6 migration. |
+| `genesis-graph.wal`             | Legacy pre-journal write-ahead log. The first writable open migrates it into `journal/J000000000000.gseg` and removes it. |
+
+During checkpoints, projection rebuilds, and segment writes you can also see
+short-lived `temp_save/`, `projection-rebuild-<uuid>.sqlite`, and `*.tmp`
+entries.
+
+The `OpenOptions.retention` profile (`GENESIS_RETENTION` for the REST server)
+controls folding: `frontier_only` (default) folds at every checkpoint, `full`
+does not fold at checkpoints, and `budget:<bytes>` folds once sealed history
+exceeds the budget.
 
 Consensus ledgers are append-only and are not silently pruned. Each ledger is
 bounded to 64 MiB, 100,000 records, and 4 KiB per record. At the bound, voting or
 new consensus commits fail closed with a `*_LEDGER_LIMIT` error; operators must
 plan a database migration before reaching it. Keep both ledgers with `identity.bin`
-and the WAL because they preserve anti-equivocation and commit idempotency across
+and the journal (`wal/`, `journal/`) because they preserve anti-equivocation and commit idempotency across
 restarts.
 
 ## Backup
 
-The database is durable via the WAL, but a consistent backup should capture a
-quiesced snapshot:
+### Supported path: `export_backup` (embedded Rust API)
 
-1. Trigger a snapshot so the WAL is compacted into `state.json` (the embedded
-   API exposes `save_state()`; the WAL is also replayed on next open).
-2. Copy the **entire database directory** (all files above). The set is
-   self-consistent only when copied together — prefer a filesystem snapshot
-   (LVM/ZFS/VSS) or copy while the process is stopped.
-3. Store `identity.bin` with the same protection as any private key. Losing it
-   changes the node's swarm identity; leaking it lets an attacker sign events as
-   this node.
+```rust
+let info = storage.export_backup(BackupExportRequest { destination })?;
+// Record info.sha256 somewhere separate from the bundle.
+```
+
+`export_backup` holds the commit lock, flushes the index, takes a checkpoint,
+and writes one bundle file at a single stable frontier. It returns a
+`BackupBundleInfo` that includes the bundle's `sha256`. It needs a writable
+handle, and `destination` must not exist yet and must be outside the database
+directory; give it as an absolute path, because a bare file name fails. Its
+checkpoint can fold the journal (under the default `frontier_only`,
+under `budget:<bytes>` once over budget), which discards transaction-time
+history.
+
+The bundle contains `identity.bin`. Protect it like a private key.
+
+> **Folds that are skipped.** A checkpoint keeps the journal unfolded, and
+> still writes the snapshot, when a fold would exceed a size limit: 1 MiB for
+> the source transaction kept with each record, or 100,000 events or 64 MiB
+> before or after the fold. The process prints `journal fold skipped`. One bulk
+> insert of 1,024 nodes is enough. The journal then keeps growing, as under
+> `full`, so watch its disk use. An explicit `compact()` returns the error.
+>
+> **Folds that grow the journal.** Below those limits, a fold stores the source
+> transaction with every record it created, so batches of about 16 to 64 nodes
+> can make the folded journal many times larger, up to 64 MiB.
+>
+> **Restore size limit.** `restore_backup` rejects a bundle whose journal holds
+> more than 100,000 events or more than 64 MiB of event payload. `export_backup`
+> does not check this when the journal was not folded.
+>
+> Test-restore every bundle. If export or the test restore fails, use the
+> directory copy below. `open_with_membership` applies the same size limit
+> (`RECOVERY_AUTH_REQUIRED`), so the copy does not get a multi-member database
+> past it.
+
+### REST server, Node addon, C ABI: stop and copy the directory
+
+The REST server has **no backup route yet** (planned in release train R3; see
+the [production-readiness roadmap](superpowers/specs/2026-12-25-production-readiness-roadmap.md)).
+`export_backup` is also not exposed by the Node addon or the C ABI.
+
+1. Stop the process. On SIGTERM or Ctrl-C the REST server takes a checkpoint
+   before it exits.
+2. Copy the **entire database directory**, including `wal/` and `journal/`. The
+   files are only self-consistent when copied together.
+3. Protect the copy: it contains `identity.bin`. Losing that key changes the
+   node's swarm identity; leaking it lets an attacker sign events as this node.
 
 ## Restore
 
+### From an `export_backup` bundle
+
+```rust
+let info = Storage::restore_backup(BackupRestoreRequest {
+    bundle_path,
+    target_root,
+    expected_sha256,
+})?;
+```
+
+- Take `expected_sha256` from a trusted channel: the value you recorded at
+  export, stored apart from the bundle. Do not compute it from the bundle you
+  are about to restore, because that only proves the file matches itself.
+- `target_root` must be an absolute path that does not exist yet, in a
+  directory that does. The engine verifies the bundle in a staging directory
+  and renames it to `target_root` only after verification succeeds.
+- If the bundle contains events signed by other cluster members, use
+  `restore_backup_with_membership` with your operator-pinned peer roster.
+- The size limit above applies.
+
+Then open the database at `target_root`. If you restored with
+`restore_backup_with_membership`, open it with `Storage::open_with_membership`
+and the same roster (the bundle does not contain it); `Storage::open`, and
+therefore the REST server, cannot supply one.
+
+### From a directory copy
+
 1. Stop the server.
-2. Restore the full directory to the database path.
-3. Start the server. On open, the engine replays `genesis-graph.wal` on top of
-   `state.json` and rebuilds every collection's HNSW index
+2. Put the full copy at the database path, or at a new path. Do not copy over an
+   existing database directory: leftover journal segments would be read too.
+   Rename the old directory aside and keep it until the restored database is
+   verified, because it holds later writes and `identity.bin`.
+3. Start the server (a database with other members' events needs
+   `open_with_membership` and its roster, as above). On open, the engine loads
+   the snapshot, replays the newer journal frames, and rebuilds every collection's HNSW index
    (`rehydrate_hnsw_index`). First open after a large restore may take time
    while indexes rebuild — vectors are searchable once rehydrate completes.
 
@@ -91,8 +183,9 @@ This engine is append-mostly and bitemporal — prefer rolling *forward*:
   `retract_edge` (bitemporal). Time-travel (`as_of`) still sees prior state; you
   rarely need a file-level rollback for a data mistake.
 - **Bad deploy / corruption:** stop the server, restore the last good directory
-  backup (see Restore), start. Because the WAL is append-only, a backup taken
-  before the bad window plus replay recovers to a consistent point.
+  backup (see Restore), start. The database returns to the state at the time of
+  that backup; later writes are not in it, so rename the old directory aside and
+  keep it until the restore is verified.
 
 ## Rollback / alert triggers
 
@@ -100,4 +193,5 @@ This engine is append-mostly and bitemporal — prefer rolling *forward*:
   take.
 - Error rate on `/v1/*` rises after a deploy.
 - `index_lag()` grows without bound (indexing thread stalled).
-- Disk usage on the database path approaches capacity (WAL + arenas).
+- Disk usage on the database path approaches capacity (`wal/`, `journal/`,
+  vector arenas, `projection.sqlite`).

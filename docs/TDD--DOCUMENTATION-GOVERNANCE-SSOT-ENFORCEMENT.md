@@ -142,7 +142,8 @@ scripts/validate-governance.mjs
 
 - `Cargo.toml` SHALL declare `package.rust-version` only after the candidate version passes `cargo check --locked` using that exact toolchain.
 - The selected version must account for the locked dependency graph and supported Cargo feature sets. On 2026-10-07, Cargo/rustc 1.88.0 from the installed toolchain passed `cargo check --locked` on `x86_64-pc-windows-msvc` with default features; locked metadata listed no package requiring a Rust version above 1.88. The rustup proxy could not self-update due to access denied, so the toolchain binaries were invoked directly. Cross-target CI feature builds were not run as part of this check.
-- Declare `package.rust-version = "1.88"` as the verified minimum for the checked package configuration.
+- Declare `package.rust-version = "1.89"` as the verified minimum for the checked package configuration.
+- Amended 2026-12-25: the minimum moved from `1.88` to `1.89`, required by `rusqlite` 0.41 (patched bundled SQLite, RUSTSEC-2026-0459). See `.brain/rca/2026-12-25-rustsec-triage.md`. On the same date, `cargo +1.89 check --locked` passed with default features and with `--no-default-features` on `x86_64-unknown-linux-gnu`. Other targets and feature sets were not checked.
 - Prefer the Cargo minimum-version field for the supported floor. A `rust-toolchain.toml` pin is a separate decision about selecting a toolchain, not a substitute for declaring the minimum.
 
 ### 4.4 Rule Set
@@ -323,6 +324,6 @@ guard contract, local/CI commands and explicit remaining governance scope.
 
 ---
 
-The bounded R1-R10 source/mirror implementation, Rust 1.88 floor, and 2026-10-10
+The bounded R1-R10 source/mirror implementation, Rust 1.89 floor (raised from 1.88 on 2026-12-25), and 2026-10-10
 execution DAG guard slice are approved within their documented scopes. Broader
 governance phases and cross-target MSRV evidence remain open.

@@ -74,3 +74,18 @@ Upserts still slow down as rows accumulate in the same table: about 2–3x per
 affected, because its new rows go to different tables than its updated rows. In
 FUNG's writer measurement with this repair, commits stayed flat at 28–34 ms over
 480 commits. This needs its own investigation.
+
+## Follow-up 2026-12-26: the regression test failed without a regression
+
+**Symptom.** The Windows CI job on b09820c reported a ratio of 3.23 (198 ms before,
+640 ms after 4,000 other revisions). The limit is 2.0.
+
+**Cause.** The test compared the total time of two samples taken 4,000 synced
+commits apart. Each upsert waits for the disk, so slower disk writes during the
+second sample look like scaling. Median upsert latency does not grow: on Linux it
+stayed at 1.1 ms from 0 to 16,000 other revisions, on the branch and on `main`.
+The Windows disk stall itself was not observed directly.
+
+**Fix.** The test alternates upserts between a store with no other rows and one with
+4,000, and compares medians. Five Linux runs gave ratios of 0.94 to 1.14. With the
+join order fix reverted it still fails, at 4.03.

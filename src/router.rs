@@ -10,6 +10,7 @@ use parking_lot::RwLock;
 use serde::de::DeserializeOwned;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
@@ -1729,7 +1730,7 @@ async fn api_key_guard(
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
-            .map(|token| token == expected.as_str())
+            .map(|token| bool::from(token.as_bytes().ct_eq(expected.as_bytes())))
             .unwrap_or(false);
         if !authorized {
             return rest_error_response(
@@ -1748,24 +1749,35 @@ async fn api_key_guard(
 /// Set `GENESIS_CORS_ORIGIN=*` to restore permissive mode for hosted deployments
 /// where you want browser access from any origin.
 fn cors_layer() -> CorsLayer {
-    match std::env::var("GENESIS_CORS_ORIGIN").as_deref() {
-        Ok("*") => CorsLayer::permissive(),
-        Ok(origin) => {
-            let allowed = origin
-                .parse::<HeaderValue>()
-                .expect("GENESIS_CORS_ORIGIN is not a valid header value");
-            CorsLayer::new()
-                .allow_origin(AllowOrigin::exact(allowed))
-                .allow_methods(tower_http::cors::Any)
-                .allow_headers(tower_http::cors::Any)
-        }
-        Err(_) => CorsLayer::new()
-            .allow_origin(AllowOrigin::predicate(|origin: &HeaderValue, _| {
-                let b = origin.as_bytes();
-                b.starts_with(b"http://localhost:") || b.starts_with(b"http://127.0.0.1:")
-            }))
-            .allow_methods(tower_http::cors::Any)
-            .allow_headers(tower_http::cors::Any),
+    cors_layer_from(std::env::var("GENESIS_CORS_ORIGIN").ok().as_deref())
+}
+
+/// A value that is not a valid header falls back to the localhost-only layer:
+/// this never panics and never widens access. The server rejects such a value
+/// at startup through [`validate_cors_origin`].
+fn cors_layer_from(origin: Option<&str>) -> CorsLayer {
+    if origin == Some("*") {
+        return CorsLayer::permissive();
+    }
+    let allowed = match origin.and_then(|value| value.parse::<HeaderValue>().ok()) {
+        Some(exact) => AllowOrigin::exact(exact),
+        None => AllowOrigin::predicate(|origin: &HeaderValue, _| {
+            let b = origin.as_bytes();
+            b.starts_with(b"http://localhost:") || b.starts_with(b"http://127.0.0.1:")
+        }),
+    };
+    CorsLayer::new()
+        .allow_origin(allowed)
+        .allow_methods(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any)
+}
+
+/// Check a `GENESIS_CORS_ORIGIN` value: `*`, or a valid header value.
+pub fn validate_cors_origin(value: &str) -> Result<(), String> {
+    if value == "*" || value.parse::<HeaderValue>().is_ok() {
+        Ok(())
+    } else {
+        Err("GENESIS_CORS_ORIGIN is not a valid header value".to_string())
     }
 }
 
@@ -1892,6 +1904,22 @@ mod error_contract_tests {
             .as_str()
             .unwrap_or_default()
             .starts_with("RECOVERY_REQUIRED:"));
+    }
+
+    #[test]
+    fn cors_layer_from_never_panics_on_bad_values() {
+        for value in ["", "bad\nvalue", "\u{7f}", "http://ok.example"] {
+            let _ = cors_layer_from(Some(value));
+        }
+        let _ = cors_layer_from(None);
+        let _ = cors_layer_from(Some("*"));
+    }
+
+    #[test]
+    fn validate_cors_origin_reports_bad_values() {
+        assert!(validate_cors_origin("*").is_ok());
+        assert!(validate_cors_origin("https://app.example").is_ok());
+        assert!(validate_cors_origin("bad\nvalue").is_err());
     }
 
     #[tokio::test]

@@ -61,5 +61,6 @@ jobs:
           # Ignore IDs must exactly match .github/security-advisory-exceptions.json.
           # The validation step fails when an exception expires, lacks ownership,
           # or survives beyond its declared package-version removal gate.
-          # Real vulnerabilities must never be placed in this list.
-          ignore: RUSTSEC-2025-0141
+          # A vulnerability may be listed only when the registry records evidence
+          # that the shipped builds cannot reach it (RUSTSEC-2026-0620).
+          ignore: RUSTSEC-2025-0141,RUSTSEC-2026-0543,RUSTSEC-2026-0620

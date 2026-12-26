@@ -5413,7 +5413,7 @@ impl VectorCollection {
             let len = m.vector_dim as usize;
             if start + len <= arena.len() {
                 let id = m.arena_id as usize;
-                // insert copies its input before returning (hnsw_rs 0.3.4).
+                // insert copies its input before returning (hnsw_rs 0.3.5).
                 // Borrow only while the arena guard is held; no shared lifetime.
                 match (&index, &*arena) {
                     (VecIndex::F32(h), ArenaStore::F32(data)) => {
@@ -15439,17 +15439,53 @@ impl Storage {
         }
     }
 
+    /// The bytes SQLite allows inside a name (`IdChar` in its tokenizer).
+    fn sql_is_id_byte(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80
+    }
+
+    /// The end of the `$`, `@`, `:` or `#` variable starting at `start`, as
+    /// SQLite reads it. A name may contain `::`, and may end in a `(...)`
+    /// suffix that runs to the first `)` or whitespace. Quotes, brackets,
+    /// comment openers and `;` inside that suffix are part of the variable.
+    fn sql_variable_end(bytes: &[u8], start: usize) -> usize {
+        let mut i = start + 1;
+        let mut named = false;
+        while i < bytes.len() {
+            if Self::sql_is_id_byte(bytes[i]) {
+                named = true;
+                i += 1;
+            } else if bytes[i] == b'(' && named {
+                i += 1;
+                // 0x09..=0x0d and space are SQLite's whitespace, NUL its end.
+                while i < bytes.len() && !matches!(bytes[i], 0 | b' ' | b'\t'..=b'\r') {
+                    if bytes[i] == b')' {
+                        return i + 1;
+                    }
+                    i += 1;
+                }
+                return i;
+            } else if bytes[i..].starts_with(b"::") {
+                i += 2;
+            } else {
+                break;
+            }
+        }
+        i
+    }
+
     /// The offset of the first `;` that ends a statement, or `None` when the
     /// input holds a single one. String literals, quoted identifiers (`"`,
-    /// backtick and `[...]`) and both comment forms are skipped, so a `;` inside
-    /// them does not count.
+    /// backtick and `[...]`), both comment forms and variable tokens are
+    /// skipped, so a `;` inside them does not count. Names are consumed whole,
+    /// because a `$` inside one does not start a variable.
     ///
-    /// This is a scanner, not a parser, and its failure modes are bounded in one
-    /// direction: seeing a terminator that is not there rejects a legitimate
-    /// query, which the caller is told about, while missing one lands back on
-    /// SQLite's own behaviour of compiling the first statement and ignoring the
-    /// rest - already safe, since layers 1 and 2 stop the ignored text from ever
-    /// executing. It cannot widen what runs.
+    /// This is a scanner, not a parser, but wherever SQLite accepts the input
+    /// it must split it into the same regions SQLite's tokenizer
+    /// (`sqlite3GetToken`) does. Seeing a terminator that is not there only
+    /// rejects a legitimate query. Missing one is NOT harmless: rusqlite's
+    /// `prepare` recurses once for every statement after the first, so a long
+    /// tail overflows the stack and aborts the process.
     fn sql_first_terminator(bytes: &[u8]) -> Option<usize> {
         let mut i = 0;
         while i < bytes.len() {
@@ -15490,6 +15526,29 @@ impl Storage {
                     i += 1;
                 }
                 b';' => return Some(i),
+                b'$' | b'@' | b':' | b'#' => {
+                    i = Self::sql_variable_end(bytes, i);
+                    continue;
+                }
+                // `?NNN` takes digits only, so `?1$x` is two variables.
+                b'?' => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    continue;
+                }
+                // A byte-order mark between tokens is whitespace to SQLite.
+                0xEF if bytes[i..].starts_with(b"\xEF\xBB\xBF") => {
+                    i += 3;
+                    continue;
+                }
+                byte if Self::sql_is_id_byte(byte) => {
+                    while i < bytes.len() && Self::sql_is_id_byte(bytes[i]) {
+                        i += 1;
+                    }
+                    continue;
+                }
                 _ => {}
             }
             i += 1;
@@ -15525,12 +15584,12 @@ impl Storage {
     /// Every bound value goes through `json_to_sql`; SQL text is never built
     /// by concatenating caller input.
     ///
-    /// Two rejections exist for a different reason than safety. SQLite compiles
-    /// only the FIRST statement of the input and silently drops the rest, and
-    /// two result columns sharing a name collapse into one JSON key. Both were
-    /// measured, not assumed, and both answer `Ok` to a question that was only
-    /// partly asked - the same class of wrong-answer-that-looks-right as a
-    /// silently truncated result set. See `sql_first_terminator`.
+    /// Two more rejections run before any row is returned. Several statements
+    /// are refused: SQLite compiles only the first one, and rusqlite 0.41
+    /// recurses over the rest, so a long tail would overflow the stack (see
+    /// `sql_first_terminator`). Two result columns sharing a name are refused
+    /// because they collapse into one JSON key and answer `Ok` with a wrong
+    /// value.
     pub fn query_sql(&self, sql: &str, params: Vec<Value>) -> Result<Vec<Value>> {
         let _read_guard = self.commit_lock.lock();
         self.ensure_readable()?;
@@ -15539,8 +15598,9 @@ impl Storage {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         use rusqlite::limits::Limit;
 
-        let conn = Self::open_projection(&self.projection_path, true)?;
-        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
+        let mut conn = Self::open_projection(&self.projection_path, true)?;
+        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)
+            .map_err(|e| Error::from_reason(format!("SQL sandbox setup: {e}")))?;
         conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
             AuthAction::Select
             | AuthAction::Read { .. }
@@ -15554,10 +15614,12 @@ impl Storage {
                 }
             }
             _ => Authorization::Deny,
-        }));
+        }))
+        .map_err(|e| Error::from_reason(format!("SQL sandbox setup: {e}")))?;
 
         let deadline = Instant::now() + Duration::from_millis(SQL_QUERY_TIMEOUT_MS);
-        conn.progress_handler(1_000, Some(move || Instant::now() >= deadline));
+        conn.progress_handler(1_000, Some(move || Instant::now() >= deadline))
+            .map_err(|e| Error::from_reason(format!("SQL sandbox setup: {e}")))?;
 
         // Reject before preparing, so a caller who passes two statements hears
         // about it rather than receiving the first one's rows as if that were
@@ -15587,7 +15649,6 @@ impl Storage {
             .map_err(|e| Error::from_reason(format!("SQL_REJECTED: {e}")))?;
         let names: Vec<String> = statement
             .column_names()
-            .into_iter()
             .map(|name| name.to_string())
             .collect();
         // A JSON object cannot hold the same key twice, so duplicate result
@@ -27228,26 +27289,40 @@ impl Storage {
             RetentionProfile::Full => false,
             RetentionProfile::Budget(n) => self.sealed_history_bytes() > *n,
         };
+        let mut folded = false;
         if should_fold && checkpoint {
             // RCA--SLICE0-DURABILITY defect 3: a snapshot written WITHOUT a
             // journal cursor would make the next open skip tail replay
             // entirely — silently dropping every write acked after this
             // point. If the payload build fails, abort the checkpoint loudly
             // instead: the previous snapshot + the (unfolded) journal remain
-            // a complete recovery source (I8).
-            let (payload, count) = self.build_compacted_wal()?;
-            // A failed FOLD is safe (the journal keeps full history and the
-            // cursor below still filters correctly) — but it must not be
-            // silent: the journal will regrow until a fold succeeds.
-            if self
-                .checkpoint_wal_payload(payload, frontier_seq, count)
-                .is_err()
-            {
-                println!(
-                    "wal: journal fold failed — snapshot proceeding; journal retains full history until the next successful fold."
-                );
+            // a complete recovery source (I8). A size limit is the exception:
+            // nothing is wrong with the state, so keep the journal unfolded
+            // and snapshot it (RCA--COMPACTION-PROOF-QUADRATIC).
+            match self.build_compacted_wal() {
+                Ok((payload, count)) => {
+                    folded = true;
+                    // A failed FOLD is safe (the journal keeps full history and
+                    // the cursor below still filters correctly) — but it must
+                    // not be silent: the journal will regrow until a fold
+                    // succeeds.
+                    if self
+                        .checkpoint_wal_payload(payload, frontier_seq, count)
+                        .is_err()
+                    {
+                        println!(
+                            "wal: journal fold failed — snapshot proceeding; journal retains full history until the next successful fold."
+                        );
+                    }
+                }
+                Err(error) if Self::is_fold_size_limit(&error) => println!(
+                    "wal: journal fold skipped ({}) — snapshot proceeding; journal retains full history.",
+                    error.reason
+                ),
+                Err(error) => return Err(error),
             }
-        } else {
+        }
+        if !folded {
             // Non-folding checkpoint: the fold is normally the tombstone-GC
             // boundary (build_compacted_wal), so sweep the registry here —
             // otherwise state.json grows without bound under full/budget.
@@ -30699,6 +30774,25 @@ impl Storage {
         Ok(proofs)
     }
 
+    fn is_fold_size_limit(error: &Error) -> bool {
+        error.reason.starts_with("COMPACTION_PROOF_TOO_LARGE")
+            || error.reason.starts_with("JOURNAL_AUTH_PREFLIGHT_LIMIT")
+    }
+
+    /// A folded journal over the authorization budget could be neither folded
+    /// again nor restored from a backup. Checked while the payload grows,
+    /// because source proofs can multiply it far beyond the live state.
+    fn ensure_fold_within_budget(&self, payload: &[u8], count: usize) -> Result<()> {
+        let budget = self.journal_authorization_budget;
+        if payload.len() as u64 > budget.max_payload_bytes || count > budget.max_event_count {
+            return Err(Error::from_reason(format!(
+                "JOURNAL_AUTH_PREFLIGHT_LIMIT: folded journal exceeds {} bytes or {} events",
+                budget.max_payload_bytes, budget.max_event_count
+            )));
+        }
+        Ok(())
+    }
+
     /// Serialize current live state as the fold payload (the `SignedEvent`
     /// JSONL lines the writer thread frames into a base segment at the fold
     /// frontier — WP-1.2). Split out of `compact_unlocked` so
@@ -30772,6 +30866,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
         for (id, proof) in &authority_proofs.retractions {
             let tombstone = self
@@ -30789,6 +30884,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         // Definitions and calibrated packing state precede every vector, even
@@ -30805,6 +30901,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         // 1. Write current live nodes. The resident node is lean (no embedding),
@@ -30920,6 +31017,7 @@ impl Storage {
                     buf.extend_from_slice(&json);
                     buf.push(b'\n');
                     count += 1;
+                    self.ensure_fold_within_budget(&buf, count)?;
                 }
             }
         }
@@ -30950,6 +31048,7 @@ impl Storage {
                 buf.extend_from_slice(json.as_bytes());
                 buf.push(b'\n');
                 count += 1;
+                self.ensure_fold_within_budget(&buf, count)?;
             }
         }
 
@@ -31057,6 +31156,7 @@ impl Storage {
                 buf.extend_from_slice(&json);
                 buf.push(b'\n');
                 count += 1;
+                self.ensure_fold_within_budget(&buf, count)?;
             }
         }
 
@@ -31068,6 +31168,7 @@ impl Storage {
             buf.extend_from_slice(json.as_bytes());
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         // 5. Preserve transaction identities and stable frontier across WAL
@@ -31078,6 +31179,7 @@ impl Storage {
             buf.extend_from_slice(json.as_bytes());
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         let ready_migration = fs::read(self.path.join("state.json"))
@@ -31121,6 +31223,7 @@ impl Storage {
                 buf.extend_from_slice(&json);
                 buf.push(b'\n');
                 count += 1;
+                self.ensure_fold_within_budget(&buf, count)?;
             }
             let receipt = Event::GenerationPublished(GenerationPublishedEvent {
                 version: 1,
@@ -31131,6 +31234,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         if let Some(generation) = self.published_generation.read().clone() {
@@ -31143,6 +31247,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         let policy = self.access_policy.read().clone();
@@ -31162,6 +31267,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         if let Some(activation) = self.schema6_activation.read().clone() {
@@ -31171,6 +31277,7 @@ impl Storage {
             buf.extend_from_slice(&json);
             buf.push(b'\n');
             count += 1;
+            self.ensure_fold_within_budget(&buf, count)?;
         }
 
         Ok((buf, count))
